@@ -219,6 +219,9 @@ def make_handler(config: GatewayConfig):
             self.send_response(status)
             for name, value in (headers or {}).items():
                 self.send_header(name, value)
+            # A proxy must not pool a connection that we close after an MCP request.
+            if config.mcp and self.close_connection:
+                self.send_header("Connection", "close")
             if config.mcp and status == 401:
                 self.send_header("WWW-Authenticate", 'Bearer realm="jump-os"')
             self.send_header("Content-Type", "application/json; charset=utf-8")

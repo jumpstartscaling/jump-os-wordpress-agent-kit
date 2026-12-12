@@ -93,6 +93,7 @@ class Fixture:
         try:
             con.request(method, path, body=body, headers={**defaults, **(headers or {})})
             response = con.getresponse()
+            self.connection_header = response.getheader("Connection")
             self.session_id = response.getheader("MCP-Session-Id")
             data = response.read()
             return response.status, json.loads(data) if data else None

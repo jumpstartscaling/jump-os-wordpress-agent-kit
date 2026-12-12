@@ -29,6 +29,7 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(f.send(msg)[0], 400)
         for requested in [*VERSIONS, "unknown"]:
             h = f.handshake(version=requested)
+            self.assertEqual(f.connection_header, "close")
             self.assertTrue(h["MCP-Session-Id"])
             self.assertEqual(h["MCP-Protocol-Version"], requested if requested in VERSIONS else VERSIONS[0])
             self.assertEqual(f.send(msg, headers=h)[0], 200)
