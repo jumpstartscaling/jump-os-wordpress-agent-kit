@@ -343,7 +343,7 @@ class ConnectorTests(unittest.TestCase):
 
         def changed_temporary(root, *params):
             check(root, *params)
-            for temporary in f.theme.glob(".jump-*"):
+            for temporary in f.theme.glob(".jump-*/payload"):
                 fixture_acl(temporary, named_permissions=4)
 
         with patch.object(managed_files.Root, "check", changed_temporary):
@@ -351,6 +351,34 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(self.style.read_bytes(), original)
         self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
         self.assertFalse(list(f.theme.glob(".jump-*")))
+
+    def test_unpublished_contents_are_inside_a_private_directory(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        fixture_acl(self.style, named_permissions=4)
+        fixture_acl(f.plugin, "system.posix_acl_default", named_permissions=4)
+        checked = []
+
+        def inspect_publish(publish):
+            def wrapped(src, dst, **kwargs):
+                if dst in ("style.css", "main.js"):
+                    work = os.fstat(kwargs["src_dir_fd"])
+                    self.assertNotEqual(work.st_ino, os.fstat(kwargs["dst_dir_fd"]).st_ino)
+                    self.assertEqual(work.st_uid, os.geteuid())
+                    self.assertEqual(work.st_mode & 0o777, 0o700)
+                    checked.append(dst)
+                return publish(src, dst, **kwargs)
+            return wrapped
+
+        with patch.object(os, "replace", inspect_publish(os.replace)), patch.object(os, "link", inspect_publish(os.link)):
+            receipt = self.edit()
+            self.assertTrue(f.call(THEME + "restore", **rollback(receipt))["restored"])
+            args = reviewed(f.call(PLUGIN + "diff", file="main.js", content="new"), "new")
+            self.assertIn("snapshot_id", f.call(PLUGIN + "add", **args))
+        self.assertEqual(checked, ["style.css", "style.css", "main.js"])
+        for directory in (f.theme, f.plugin, f.vault):
+            self.assertFalse(list(directory.glob(".jump-*")))
 
     def test_opt_in_refuses_failed_acl_copy_extra_attributes_and_snapshot_acl(self):
         f = self.f

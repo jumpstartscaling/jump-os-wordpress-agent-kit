@@ -139,13 +139,44 @@ def inherited_metadata(parent, expected_default, owner):
         os.close(fd)
 
 
+@contextmanager
+def private_workspace(parent):
+    """Restrict traversal even when the payload ACL permits other readers."""
+    name = ".jump-" + secrets.token_hex(16)
+    os.mkdir(name, 0o700, dir_fd=parent)
+    try:
+        work = os.open(name, DIRECTORY, dir_fd=parent)
+        try:
+            st = os.fstat(work)
+            if (st.st_uid != os.geteuid() or st.st_mode & 0o077 or identity(work)[2] != identity(parent)[2]
+                    or not os.path.samestat(st, os.stat(name, dir_fd=parent, follow_symlinks=False))):
+                raise Refused("unsafe_workspace")
+            # A directory default ACL can remove owner execute. Restore it only
+            # on this new, private directory and retain inherited setgid.
+            if st.st_mode & 0o700 != 0o700:
+                os.fchmod(work, 0o700 | (st.st_mode & stat.S_ISGID))
+            if os.fstat(work).st_mode & 0o777 != 0o700:
+                raise Refused("unsafe_workspace")
+            yield work
+        finally:
+            os.close(work)
+    finally:
+        os.rmdir(name, dir_fd=parent)
+
+
 def persist(parent, name, data, mode=0o600, owner=None, replace=False, guard=None, mtime_ns=None,
             access_acl=None):
     """Write out of view, fsync, then publish. link() refuses to clobber an addition."""
-    temporary = ".jump-" + secrets.token_hex(16)
+    with private_workspace(parent) as work:
+        publish(work, parent, name, data, mode, owner, replace, guard, mtime_ns, access_acl)
+    os.fsync(parent)
+
+
+def publish(work, parent, name, data, mode, owner, replace, guard, mtime_ns, access_acl):
+    temporary = "payload"
     inherited = access_acl is not None and not replace
     fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
-                 0o644 if inherited else 0o600, dir_fd=parent)
+                 0o644 if inherited else 0o600, dir_fd=work)
     try:
         with os.fdopen(fd, "wb") as out:
             if inherited and (os.listxattr(fd) != [ACCESS_ACL] or os.getxattr(fd, ACCESS_ACL).hex() != access_acl):
@@ -180,20 +211,20 @@ def persist(parent, name, data, mode=0o600, owner=None, replace=False, guard=Non
             if (stat.S_IMODE(st.st_mode) != mode or (owner and (st.st_uid, st.st_gid) != owner)
                     or (mtime_ns is not None and st.st_mtime_ns != mtime_ns)):
                 raise Refused("unsupported_file_metadata")
-            named = os.stat(temporary, dir_fd=parent, follow_symlinks=False)
+            named = os.stat(temporary, dir_fd=work, follow_symlinks=False)
             if (st.st_nlink != 1 or not os.path.samestat(st, named) or st.st_ctime_ns != named.st_ctime_ns
                     or os.pread(fd, len(data) + 1, 0) != data):
                 raise Refused("file_changed")
             if replace:
-                os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+                os.replace(temporary, name, src_dir_fd=work, dst_dir_fd=parent)
             else:
-                os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+                os.link(temporary, name, src_dir_fd=work, dst_dir_fd=parent, follow_symlinks=False)
     finally:
         try:
-            os.unlink(temporary, dir_fd=parent)
+            os.unlink(temporary, dir_fd=work)
         except FileNotFoundError:
             pass
-    os.fsync(parent)
+    os.fsync(work)
 
 
 def patch(label, before, after):
