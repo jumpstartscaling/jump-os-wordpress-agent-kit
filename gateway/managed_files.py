@@ -89,7 +89,7 @@ def directory(path, expected=None):
         os.close(fd)
 
 
-def read_regular(parent, name, limit, absent=False):
+def read_regular(parent, name, limit, absent=False, *, allow_access_acl=False):
     try:
         fd = os.open(name, READ, dir_fd=parent)
     except FileNotFoundError:
@@ -99,7 +99,12 @@ def read_regular(parent, name, limit, absent=False):
     with os.fdopen(fd, "rb") as stream:
         st = os.fstat(fd)
         if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o7000
-                or identity(fd)[2] != identity(parent)[2] or os.listxattr(fd)):
+                or identity(fd)[2] != identity(parent)[2]):
+            raise Refused("unsafe_file")
+        # The kernel checked the ACL at open. Keep previews and every path
+        # that could replace a file or consume a snapshot strict.
+        attrs = os.listxattr(fd)
+        if attrs and not (allow_access_acl and attrs == ["system.posix_acl_access"]):
             raise Refused("unsafe_file")
         data = stream.read(limit + 1)
         if len(data) > limit or b"\0" in data:
@@ -247,7 +252,7 @@ class Root:
             raise Refused("file_not_granted")
         with self.parent(site, file) as parent:
             name = Path(file).name
-            before = read_regular(parent, name, LIMIT, True)
+            before = read_regular(parent, name, LIMIT, True, allow_access_acl=(action == "read"))
             if action == "read":
                 if before is None:
                     raise Refused("missing_file")

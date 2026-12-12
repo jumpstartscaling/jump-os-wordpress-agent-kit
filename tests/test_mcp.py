@@ -1,6 +1,7 @@
 import concurrent.futures
 import json
 import os
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,15 @@ from unittest.mock import patch
 from mcp_fixture import Fixture, REPO, PLUGIN, THEME, VERSIONS, reviewed, rollback, sha, tenant_gateway
 import managed_files
 from managed_lifecycle import Lifecycle
+
+
+def fixture_acl(path, attribute="system.posix_acl_access"):
+    # Linux POSIX ACL xattr v2. A named entry for the current UID works even in
+    # single-UID containers. The owner bits still govern access to this fixture.
+    entries = [(1, 6, -1), (2, 0, os.getuid()), (4, 0, -1), (16, 0, -1), (32, 0, -1)]
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+    os.setxattr(path, attribute, acl)
+    return acl
 
 
 class ConnectorTests(unittest.TestCase):
@@ -247,9 +257,43 @@ class ConnectorTests(unittest.TestCase):
                 f.load()
         self.assertEqual(len(urls), 2)
 
-    def test_metadata_acls_untrusted_wrappers_and_plugin_code_are_refused(self):
+    def test_only_explicit_read_accepts_a_real_posix_access_acl(self):
         f = self.f
-        with patch.object(managed_files.os, "listxattr", return_value=["system.posix_acl_access"]):
+        original = self.style.read_bytes().decode()
+        edit = reviewed(f.call(THEME + "diff", file="style.css", content="changed"), "changed")
+        acl = fixture_acl(self.style)
+        result = f.call(THEME + "read", "viewer", file="style.css")
+        self.assertEqual(result, {"file": "style.css", "content": original, "sha256": sha(original)})
+        self.assertEqual(f.call(THEME + "diff", file="style.css", content="changed")["error"], "unsafe_file")
+        self.assertEqual(f.call(THEME + "edit", **edit)["error"], "unsafe_file")
+        self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
+        self.assertEqual(self.style.read_bytes().decode(), original)
+        self.assertEqual(list(f.vault.iterdir()), [])
+        os.setxattr(self.style, "user.fixture", b"unsupported")
+        self.assertEqual(f.call(THEME + "read", file="style.css")["error"], "unsafe_file")
+
+    def test_add_cannot_publish_a_file_inheriting_an_access_acl(self):
+        f = self.f
+        name = "parts/new.css"
+        args = reviewed(f.call(THEME + "diff", file=name, content="new"), "new")
+        # A default directory ACL is inherited by the temporary output file.
+        fixture_acl(f.theme / "parts", "system.posix_acl_default")
+        self.assertIn("error", f.call(THEME + "add", **args))
+        self.assertEqual(list((f.theme / "parts").iterdir()), [])
+
+    def test_access_acl_on_snapshot_or_restore_target_is_refused(self):
+        for protected in ("snapshot", "target"):
+            with self.subTest(protected=protected):
+                receipt = self.edit("changed " + protected)
+                archived = self.f.vault / receipt["snapshot_id"]
+                fixture_acl(archived if protected == "snapshot" else self.style)
+                self.assertEqual(self.f.call(THEME + "restore", **rollback(receipt))["error"], "unsafe_file")
+                self.assertEqual(self.style.read_text(), "changed " + protected)
+                self.assertTrue(archived.exists())
+
+    def test_unsupported_metadata_untrusted_wrappers_and_plugin_code_are_refused(self):
+        f = self.f
+        with patch.object(managed_files.os, "listxattr", return_value=["system.posix_acl_default"]):
             self.assertEqual(f.call(THEME + "read", file="style.css")["error"], "unsafe_file")
         with self.assertRaises(managed_files.Refused):
             Lifecycle.check_wrapper(("/usr/bin/sudo", "-n", str(self.style)))
