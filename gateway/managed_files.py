@@ -1,0 +1,300 @@
+"""Linux-only, single-installation file operations. Never invoke PHP or a shell."""
+
+from __future__ import annotations
+
+import difflib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+from contextlib import contextmanager
+from pathlib import Path
+
+LIMIT = 128 * 1024
+HEX = re.compile(r"[0-9a-f]{64}")
+ROOT = re.compile(r"(theme|plugin)-([a-z0-9][a-z0-9-]{0,39})")
+VERBS = {"read", "diff", "edit", "add", "restore"}
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+PROTECTED = re.compile(
+    r"(^|[._-])(wp-config|config|settings|secrets?|credentials?|passwd|passwords?|"
+    r"private|tokens?|keys?|auth|database|backup|backups|debug|vendor|node_modules|"
+    r"jump-os-wordpress-agent-bridge)([._-]|$)", re.I,
+)
+
+
+class Refused(Exception):
+    """Only fixed public reasons and recovery identifiers may leave this boundary."""
+
+    def __init__(self, reason, **receipt):
+        super().__init__(reason)
+        self.result = {"error": reason, **receipt}
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def encoded(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def safe_file(name) -> bool:
+    if not isinstance(name, str) or len(name) > 240:
+        return False
+    parts = name.split("/")
+    return (
+        len(parts) <= 12
+        and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", p)
+                and ".." not in p and not PROTECTED.search(p) for p in parts)
+        and Path(name).suffix in {".php", ".css", ".js", ".html", ".txt"}
+    )
+
+
+def canonical_directory(value):
+    if not isinstance(value, str):
+        raise ValueError("directory required")
+    path = Path(value)
+    if not path.is_absolute() or str(path.resolve(strict=True)) != value or not path.is_dir() or path == Path("/"):
+        raise ValueError("expected a canonical absolute directory")
+    return path
+
+
+def identity(fd):
+    st = os.fstat(fd)
+    # A bind mount may have the *same* st_dev as the containing directory.
+    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+        if line.startswith("mnt_id:"):
+            return [st.st_dev, st.st_ino, int(line.split()[1])]
+    raise Refused("mount_identity_unavailable")
+
+
+@contextmanager
+def directory(path, expected=None):
+    fd = os.open("/", DIRECTORY)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        if expected is not None and identity(fd) != expected:
+            raise Refused("directory_changed")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_regular(parent, name, limit, absent=False):
+    try:
+        fd = os.open(name, READ, dir_fd=parent)
+    except FileNotFoundError:
+        if absent:
+            return None
+        raise Refused("missing_file") from None
+    with os.fdopen(fd, "rb") as stream:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o7000
+                or identity(fd)[2] != identity(parent)[2]):
+            raise Refused("unsafe_file")
+        data = stream.read(limit + 1)
+        if len(data) > limit or b"\0" in data:
+            raise Refused("unsupported_file")
+        return {"content": data.decode("utf-8"), "sha256": digest(data),
+                "mode": stat.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid}
+
+
+def persist(parent, name, data, mode=0o600, owner=None, replace=False):
+    """Write out of view, fsync, then publish. link() refuses to clobber an addition."""
+    temporary = ".jump-" + secrets.token_hex(16)
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            if owner:
+                os.fchown(fd, *owner)
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        if replace:
+            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+        else:
+            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=parent)
+        except FileNotFoundError:
+            pass
+    os.fsync(parent)
+
+
+def patch(label, before, after):
+    def lines(s):
+        # Preserve CRLF and the absence of a terminal newline.
+        parts = s.split("\n")
+        return [p + "\n" for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
+
+    output = difflib.unified_diff(
+        lines(before["content"] if before else ""), lines(after),
+        fromfile="a/" + label if before else "/dev/null", tofile="b/" + label,
+    )
+    return "".join(s if s.endswith("\n") else s + "\n\\ No newline at end of file\n" for s in output)
+
+
+class Store:
+    """Content-addressed, single-use snapshots outside the document root."""
+
+    def __init__(self, installation, snapshots, scope):
+        self.installation = canonical_directory(installation)
+        self.snapshots = canonical_directory(snapshots)
+        if self.snapshots.is_relative_to(self.installation) or self.installation.is_relative_to(self.snapshots):
+            raise ValueError("snapshots must be separate")
+        with directory(self.installation) as site, directory(self.snapshots) as vault:
+            self.site_id, self.vault_id = identity(site), identity(vault)
+            st = os.fstat(vault)
+            if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+                raise ValueError("snapshots must be private to the gateway")
+        self.scope = {**scope, "installation": str(self.installation), "device_inode": self.site_id[:2]}
+
+    @contextmanager
+    def locked(self):
+        with directory(self.snapshots, self.vault_id) as vault:
+            fcntl.flock(vault, fcntl.LOCK_EX)
+            with directory(self.installation, self.site_id) as site:
+                yield site, vault
+
+    def save(self, vault, record):
+        data = encoded({"scope": self.scope, "nonce": secrets.token_hex(16), **record})
+        key = digest(data)
+        persist(vault, key, data)
+        if self.load(vault, key) != json.loads(data):
+            raise Refused("snapshot_verification_failed")
+        return key
+
+    def load(self, vault, key):
+        if not HEX.fullmatch(key):
+            raise Refused("invalid_snapshot")
+        blob = read_regular(vault, key, LIMIT * 8)
+        if blob["sha256"] != key:
+            raise Refused("snapshot_corrupted")
+        record = json.loads(blob["content"])
+        if record["scope"] != self.scope:
+            raise Refused("wrong_site")
+        return record
+
+    @staticmethod
+    def consume(vault, key):
+        os.rename(key, key + ".restored", src_dir_fd=vault, dst_dir_fd=vault)
+        os.fsync(vault)
+
+
+class Root:
+    def __init__(self, store, name, files):
+        match = ROOT.fullmatch(name)
+        if not match or match[2] == "jump-os-wordpress-agent-bridge" or not isinstance(files, dict):
+            raise ValueError("invalid managed root")
+        self.kind, self.slug = match.groups()
+        self.prefix = ("wp-content", self.kind + "s", self.slug)
+        self.store, self.name, self.files = store, name, files
+        self.root_id = None
+        for file, actions in files.items():
+            if (not safe_file(file) or not isinstance(actions, list) or not actions or set(actions) - VERBS
+                    or (set(actions) & {"edit", "add"} and not {"diff", "restore"} <= set(actions))):
+                raise ValueError("unsafe managed file or missing diff and restore")
+        with store.locked() as (site, _), self.parent(site, "") as parent:
+            self.root_id = identity(parent)
+
+    @contextmanager
+    def parent(self, site, file):
+        fd = os.dup(site)
+        try:
+            for i, part in enumerate((*self.prefix, *file.split("/")[:-1])):
+                child = os.open(part, DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                current = identity(fd)
+                if current[2] != self.store.site_id[2]:
+                    raise Refused("mount_crossing")
+                if i == len(self.prefix) - 1 and self.root_id and current != self.root_id:
+                    raise Refused("root_changed")
+            yield fd
+        finally:
+            os.close(fd)
+
+    def check(self, site, parent, file, before):
+        with self.parent(site, file) as fresh:
+            if identity(fresh) != identity(parent) or read_regular(fresh, Path(file).name, LIMIT, True) != before:
+                raise Refused("file_changed")
+
+    def call(self, site, vault, action, args, approved_php):
+        file = args["file"]
+        if not safe_file(file) or action not in self.files.get(file, []):
+            raise Refused("file_not_granted")
+        with self.parent(site, file) as parent:
+            name = Path(file).name
+            before = read_regular(parent, name, LIMIT, True)
+            if action == "read":
+                if before is None:
+                    raise Refused("missing_file")
+                return {"file": file, "content": before["content"], "sha256": before["sha256"]}
+            if action == "restore":
+                return self.restore(site, vault, parent, file, before, args)
+            content = args["content"]
+            data = content.encode()
+            if len(data) > LIMIT or b"\0" in data or not data:
+                raise Refused("unsupported_content")
+            if before and before["content"] == content:
+                raise Refused("unchanged")
+            label = "/".join((*self.prefix, file))
+            diff = patch(label, before, content)
+            receipt = {"file": file, "before_sha256": before["sha256"] if before else "missing",
+                       "after_sha256": digest(data), "diff": diff, "diff_sha256": digest(diff.encode())}
+            if file.endswith(".php"):
+                # Bind approval to the full pre/post images, including lines outside the hunks.
+                receipt["approval_sha256"] = digest(encoded({
+                    "scope": self.store.scope, "path": label,
+                    "before": receipt["before_sha256"], "after": receipt["after_sha256"],
+                    "patch": receipt["diff_sha256"],
+                }))
+            if action == "diff":
+                return receipt
+            if ((action == "edit") != bool(before) or args["before_sha256"] != receipt["before_sha256"]
+                    or args["diff_sha256"] != receipt["diff_sha256"]):
+                raise Refused("preview_mismatch")
+            if file.endswith(".php") and receipt["approval_sha256"] not in approved_php:
+                raise Refused("php_diff_not_approved")
+            metadata = {k: before[k] for k in ("uid", "gid", "mode")} if before else {
+                "mode": 0o644, "uid": os.geteuid(), "gid": os.fstat(parent).st_gid
+                if os.fstat(parent).st_mode & stat.S_ISGID else os.getegid()}
+            after = {**metadata, "sha256": receipt["after_sha256"]}
+            key = self.store.save(vault, {"root": self.name, "file": file, "before": before,
+                                          "after": after, "parent": identity(parent)[:2]})
+            self.check(site, parent, file, before)
+            try:
+                persist(parent, name, data, metadata["mode"], (metadata["uid"], metadata["gid"]), bool(before))
+                self.check(site, parent, file, {**after, "content": content})
+            except (Refused, OSError, UnicodeError) as exc:
+                raise Refused("verify_change_before_retry", snapshot_id=key, after_sha256=after["sha256"]) from exc
+            return {**receipt, "snapshot_id": key}
+
+    def restore(self, site, vault, parent, file, current, args):
+        key = args["snapshot_id"]
+        record = self.store.load(vault, key)
+        if (record.get("root") != self.name or record.get("file") != file
+                or identity(parent)[:2] != record["parent"] or not current
+                or args["after_sha256"] != current["sha256"]
+                or record["after"] != {k: v for k, v in current.items() if k != "content"}):
+            raise Refused("snapshot_mismatch")
+        before = record["before"]
+        self.check(site, parent, file, current)
+        if before is None:
+            os.unlink(Path(file).name, dir_fd=parent)
+        else:
+            persist(parent, Path(file).name, before["content"].encode(), before["mode"],
+                    (before["uid"], before["gid"]), True)
+        os.fsync(parent)
+        self.check(site, parent, file, before)
+        self.store.consume(vault, key)
+        return {"restored": True, "file": file, "sha256": before["sha256"] if before else "missing"}

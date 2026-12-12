@@ -1,0 +1,268 @@
+import concurrent.futures
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from mcp_fixture import Fixture, PLUGIN, THEME, VERSIONS, reviewed, rollback, sha, tenant_gateway
+import managed_files
+from managed_lifecycle import Lifecycle
+
+
+class ConnectorTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.f = f = Fixture(Path(temp.name))
+        self.addCleanup(f.close)
+        self.style = f.theme / "style.css"
+        self.style.write_bytes(b"body {}\r\n/* no newline */")
+        self.style.chmod(0o640)
+        (f.theme / "parts").mkdir()
+        f.start()
+
+    def test_handshake_versions_notifications_and_session_binding(self):
+        f = self.f
+        msg = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "tools/list"})
+        self.assertEqual(f.send(msg)[0], 400)
+        for requested in [*VERSIONS, "unknown"]:
+            h = f.handshake(version=requested)
+            self.assertTrue(h["MCP-Session-Id"])
+            self.assertEqual(h["MCP-Protocol-Version"], requested if requested in VERSIONS else VERSIONS[0])
+            self.assertEqual(f.send(msg, headers=h)[0], 200)
+            self.assertEqual(f.send(msg, "viewer", h)[0], 404)
+            self.assertEqual(f.send(msg, headers={**h, "MCP-Protocol-Version": "future"})[0], 400)
+            self.assertEqual(f.send("", method="DELETE", headers=h), (200, None))
+            self.assertEqual(f.send(msg, headers=h)[0], 404)
+        init = {"jsonrpc": "2.0", "id": "test", "method": "initialize", "params": {
+            "protocolVersion": VERSIONS[0], "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}}}
+        self.assertEqual(f.send(json.dumps(init))[0], 200)
+        h = {"MCP-Session-Id": f.session_id}
+        self.assertEqual(f.send(msg, headers=h)[0], 400)
+        self.assertEqual(f.send('{"jsonrpc":"2.0","method":"notifications/initialized"}', headers=h), (202, None))
+        self.assertEqual(f.send(msg, headers={**h, "MCP-Protocol-Version": VERSIONS[1]})[0], 400)
+        self.assertEqual(f.send(msg, headers=h)[0], 200)  # Use session-negotiated version.
+
+    def test_transport_rejects_unauthorized_origin_content_type_size_and_unknowns(self):
+        f = self.f
+        self.assertEqual(f.send("{}", role=None)[0], 401)
+        self.assertEqual(f.send("{}", headers={"Authorization": "Bearer invalid"})[0], 401)
+        self.assertEqual(f.send("", method="GET")[0], 405)
+        self.assertEqual(f.send("{}", path="/mcp?token=bad")[0], 404)
+        self.assertEqual(f.send("{}", path="/v1/operations/anything")[0], 404)
+        for origin in ("https://untrusted.invalid", "https://client.invalid:99999", "null"):
+            self.assertEqual(f.send("{}", headers={"Origin": origin})[0], 403)
+        for key, val, expected in (("Content-Type", "text/plain", 415), ("Accept", "text/html", 406),
+                                   ("Content-Length", "-1", 400), ("Content-Length", "1048577", 413)):
+            self.assertEqual(f.send("{}", headers={key: val})[0], expected)
+        for raw, code in (("{", -32700), ("[]", -32600), ('{"a":0,"a":1}', -32700)):
+            self.assertEqual(f.send(raw)[1]["error"]["code"], code)
+        self.assertEqual(f.rpc("ping", headers={"Origin": "https://client.invalid"})[1]["result"], {})
+        self.assertEqual(f.rpc("resources/list")[1]["error"]["code"], -32601)
+        self.assertEqual(f.rpc("tools/call", {"name": "shell"})[1]["error"]["code"], -32602)
+
+    def test_discovery_call_permissions_and_audit_redaction(self):
+        f = self.f
+        tools = f.rpc("tools/list", role="viewer")[1]["result"]["tools"]
+        self.assertEqual({t["name"] for t in tools}, {"site-info", THEME + "read", THEME + "diff"})
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
+        self.assertTrue(all(not t["inputSchema"]["additionalProperties"] for t in tools))
+        self.assertEqual(f.call(PLUGIN + "read", role="viewer", file="main.js")["code"], -32602)
+        secret = "source-only-string"
+        args = reviewed(f.call(THEME + "diff", "viewer", file="style.css", content=secret), secret)
+        self.assertEqual(f.call(THEME + "edit", "viewer", **args)["code"], -32602)
+        for extra in ("site_url", "path", "command", "tenant_id", "root", "plugin"):
+            self.assertEqual(f.call(THEME + "edit", **args, **{extra: "evil"})["code"], -32602)
+        notification = {"jsonrpc": "2.0", "method": "tools/call",
+                        "params": {"name": THEME + "edit", "arguments": args}}
+        self.assertEqual(f.send(json.dumps(notification), headers=f.sessions["operator"])[0], 400)
+        self.assertNotEqual(self.style.read_text(), secret)
+        self.assertIn("snapshot_id", f.call(THEME + "edit", **args))
+        log = f.audit.read_text()
+        for value in (secret, *f.tokens.values(), str(f.site)):
+            self.assertNotIn(value, log)
+
+    def test_live_refuses_write_policy_and_cross_site_restore(self):
+        f = self.f
+        receipt = self.edit()
+        f.mcp["environment"] = "live"
+        with self.assertRaises(tenant_gateway.PolicyError):
+            f.load()
+        f.mcp["grants"]["operator"] = [THEME + "read", THEME + "diff"]
+        f.start()
+        self.assertEqual(f.call("site-info")["environment"], "live")
+        self.assertEqual(f.call(THEME + "restore", **rollback(receipt))["code"], -32602)
+        f.mcp["environment"] = "staging"
+        f.mcp["grants"]["operator"] += [THEME + "restore"]
+        f.policy["tenant_id"] = "another-site"
+        f.start()
+        self.assertEqual(f.call(THEME + "restore", **rollback(receipt))["error"], "wrong_site")
+        self.assertEqual(sha(self.style.read_text()), receipt["after_sha256"])
+
+    def test_reject_escapes_protected_files_and_noncanonical_roots(self):
+        f = self.f
+        for name in ("../wp-config.php", "/etc/passwd", "a/../../b.js", "a//c.php", "%2e%2e/style.css",
+                     "wp-config.php", ".env", ".htaccess", "config.php", "private/key.php", "x\\y.php",
+                     "vendor/lib.php", "style.css\0.js", "credentials.txt", "data.sql", ".git/index.php"):
+            with self.subTest(name=name):
+                self.assertEqual(f.call(THEME + "read", file=name)["code"], -32602)
+                self.assertFalse(managed_files.safe_file(name))
+        files = f.mcp["roots"]["theme-workshop"]
+        files["wp-config.php"] = ["read"]
+        with self.assertRaises(tenant_gateway.PolicyError):
+            f.load()
+        del files["wp-config.php"]
+        for field, invalid in (("installation", str(f.site) + "/../wordpress"),
+                               ("snapshots", str(f.site / "wp-content"))):
+            old = f.mcp[field]
+            f.mcp[field] = invalid
+            with self.assertRaises(tenant_gateway.PolicyError):
+                f.load()
+            f.mcp[field] = old
+        f.mcp["roots"]["plugin-jump-os-wordpress-agent-bridge"] = {}
+        with self.assertRaises(tenant_gateway.PolicyError):
+            f.load()
+
+    def test_symlink_hardlink_fifo_and_directory_substitution(self):
+        f = self.f
+        outside = f.root / "outside"
+        outside.write_text("private site")
+        self.style.unlink()
+        for create in (lambda: self.style.symlink_to(outside), lambda: self.style.hardlink_to(outside),
+                       lambda: os.mkfifo(self.style)):
+            create()
+            self.assertIn("error", f.call(THEME + "read", file="style.css"))
+            self.style.unlink()
+        (f.theme / "parts").rmdir()
+        (f.theme / "parts").symlink_to(f.root)
+        self.assertIn("error", f.call(THEME + "diff", file="parts/new.css", content="new"))
+        f.theme.rename(f.root / "detached")
+        f.theme.mkdir()
+        self.style.write_text("sibling")
+        self.assertEqual(f.call(THEME + "read", file="style.css")["error"], "root_changed")
+        self.assertEqual(outside.read_text(), "private site")
+
+    def edit(self, new="changed\n"):
+        f = self.f
+        preview = f.call(THEME + "diff", file="style.css", content=new)
+        receipt = f.call(THEME + "edit", **reviewed(preview, new))
+        self.assertEqual(receipt["diff"], preview["diff"])
+        self.assertEqual(receipt["diff_sha256"], sha(preview["diff"]))
+        return receipt
+
+    def test_exact_diff_preconditions_restore_mode_bytes_and_replay(self):
+        f = self.f
+        original = self.style.read_bytes()
+        new = "body {color: green;}\n"
+        preview = f.call(THEME + "diff", file="style.css", content=new)
+        self.assertIn("\\ No newline at end of file", preview["diff"])
+        for field in ("diff_sha256", "before_sha256"):
+            args = reviewed(preview, new)
+            args[field] = "0" * 64
+            self.assertEqual(f.call(THEME + "edit", **args)["error"], "preview_mismatch")
+        receipt = self.edit(new)
+        self.assertEqual(self.style.read_text(), new)
+        self.assertEqual(self.style.stat().st_mode & 0o777, 0o640)
+        self.style.write_text("other change")
+        self.assertIn("error", f.call(THEME + "restore", **rollback(receipt)))
+        self.assertEqual(self.style.read_text(), "other change")
+        self.style.write_text(new)
+        f.start()
+        self.assertTrue(f.call(THEME + "restore", **rollback(receipt))["restored"])
+        self.assertEqual(self.style.read_bytes(), original)
+        self.assertEqual(self.style.stat().st_mode & 0o777, 0o640)
+        self.assertIn("error", f.call(THEME + "restore", **rollback(receipt)))
+
+    def test_add_is_exclusive_and_rollback_removes_only_exact_addition(self):
+        for prefix, target, path in ((THEME, self.f.theme, "parts/new.css"), (PLUGIN, self.f.plugin, "main.js")):
+            f = self.f
+            text = "/* fixture */\n"
+            preview = f.call(prefix + "diff", file=path, content=text)
+            self.assertEqual(preview["before_sha256"], "missing")
+            receipt = f.call(prefix + "add", **reviewed(preview, text))
+            self.assertEqual((target / path).read_text(), text)
+            self.assertIn("error", f.call(prefix + "add", **reviewed(preview, text)))
+            self.assertTrue(f.call(prefix + "restore", **rollback(receipt))["restored"])
+            self.assertFalse((target / path).exists())
+
+    def test_unapproved_php_and_corrupt_snapshot_do_not_write(self):
+        f = self.f
+        source = f.theme / "functions.php"
+        source.write_text("<?php\n")
+        proposed = "<?php\n// fixture\n"
+        preview = f.call(THEME + "diff", file=source.name, content=proposed)
+        args = reviewed(preview, proposed)
+        self.assertEqual(f.call(THEME + "edit", **args)["error"], "php_diff_not_approved")
+        f.mcp["approved_php_diffs"].append(preview["approval_sha256"])
+        f.start()
+        receipt = f.call(THEME + "edit", **args)
+        (f.vault / receipt["snapshot_id"]).write_text("{}")
+        self.assertEqual(f.call(THEME + "restore", **rollback(receipt))["error"], "snapshot_corrupted")
+        self.assertEqual(source.read_text(), proposed)
+
+    def test_failure_before_snapshot_and_after_publication(self):
+        f = self.f
+        original = self.style.read_bytes()
+        args = reviewed(f.call(THEME + "diff", file="style.css", content="change"), "change")
+        with patch.object(managed_files.Store, "save", side_effect=OSError):
+            self.assertIn("error", f.call(THEME + "edit", **args))
+        self.assertEqual(original, self.style.read_bytes())
+        publish = managed_files.persist
+
+        def fail_after_write(parent, name, *args):
+            publish(parent, name, *args)
+            if name == "style.css":
+                raise OSError
+
+        with patch.object(managed_files, "persist", fail_after_write):
+            receipt = f.call(THEME + "edit", **args)
+        self.assertEqual(receipt["error"], "verify_change_before_retry")
+        self.assertTrue(f.call(THEME + "restore", file="style.css", snapshot_id=receipt["snapshot_id"],
+                               after_sha256=receipt["after_sha256"])["restored"])
+        self.assertEqual(original, self.style.read_bytes())
+
+    def test_two_writers_same_preview_one_wins(self):
+        f = self.f
+        args = [reviewed(f.call(THEME + "diff", file="style.css", content=t), t) for t in ("one", "two")]
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda a: f.call(THEME + "edit", **a), args))
+        self.assertEqual(sum("snapshot_id" in r for r in results), 1)
+        self.assertIn("preview_mismatch", [r.get("error") for r in results])
+
+    def test_lifecycle_backup_and_state_receipts_gate_every_mutation(self):
+        f = self.f
+        op = PLUGIN + "activate"
+        spec = {k: "/fixture/" + k for k in ("state", "apply", "snapshot", "restore")}
+        f.mcp["lifecycle"] = {op: {**spec, "target": "example/example.php"}}
+        f.mcp["grants"]["operator"].extend([op, op + "-rollback"])
+        f.start()
+        self.assertEqual(f.call(op, "viewer")["code"], -32602)
+        self.assertEqual(f.call(PLUGIN + "update")["code"], -32602)
+        self.assertEqual(f.call(op, target="other")["code"], -32602)
+        state = {"verified": False, "sha": sha("initial")}
+        calls = []
+
+        def fake(instance, phase, args=None):
+            calls.append(phase)
+            if phase == "apply":
+                state["sha"] = sha("active")
+                raise managed_files.Refused("unverified_apply")
+            if phase == "restore":
+                state["sha"] = args["before_sha256"]
+            return {"state_sha256": state["sha"], "snapshot_sha256": sha("backup"), "verified": state["verified"]}
+
+        with patch.object(Lifecycle, "run", fake):
+            self.assertEqual(f.call(op)["error"], "backup_unverified")
+            self.assertEqual(calls, ["snapshot"])
+            state["verified"] = True
+            receipt = f.call(op)
+            self.assertEqual(receipt["error"], "operation_failed_check_rollback")
+            args = {k: receipt[k] for k in ("snapshot_id", "after_sha256")}
+            state["sha"] = sha("unrelated")
+            self.assertEqual(f.call(op + "-rollback", **args)["error"], "snapshot_mismatch")
+            self.assertNotIn("restore", calls)
+            state["sha"] = sha("active")
+            self.assertTrue(f.call(op + "-rollback", **args)["restored"])
+            self.assertEqual(state["sha"], sha("initial"))

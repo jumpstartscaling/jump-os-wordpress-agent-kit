@@ -23,6 +23,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from mcp_gateway import Connector
+
 
 ROLE_ORDER = {"viewer": 0, "operator": 1}
 OPERATION_ID = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
@@ -50,8 +52,9 @@ class GatewayConfig:
     audit_log: Path
     action_timeout_seconds: int
     token_hashes: dict[str, tuple[str, ...]]
-    status: FixedOperation
+    status: FixedOperation | None
     operations: dict[str, FixedOperation]
+    mcp: Connector | None = None
 
     @staticmethod
     def _operation(raw: Any, name: str) -> FixedOperation:
@@ -121,6 +124,18 @@ class GatewayConfig:
         if "viewer" not in hashes or "operator" not in hashes:
             raise PolicyError("policy must define both viewer and operator tokens")
 
+        timeout = raw.get("action_timeout_seconds", 180)
+        if not isinstance(timeout, int) or not 1 <= timeout <= 900:
+            raise PolicyError("action_timeout_seconds must be between 1 and 900")
+        if "mcp" in raw:
+            if {"status", "operations", "actions"} & raw.keys() or set(hashes["viewer"]) & set(hashes["operator"]):
+                raise PolicyError("use a dedicated MCP policy with separate role tokens")
+            try:
+                connector = Connector(raw["mcp"], tenant_id, timeout)
+            except (AttributeError, KeyError, ValueError, TypeError, OSError, RuntimeError) as exc:
+                raise PolicyError("invalid MCP policy or unavailable private directories") from exc
+            return cls(tenant_id, host, port, audit_log, timeout, hashes, None, {}, connector)
+
         if "status" in raw or "operations" in raw:
             if "status" not in raw or "operations" not in raw:
                 raise PolicyError("canonical policies require both status and operations")
@@ -140,9 +155,6 @@ class GatewayConfig:
         else:
             raise PolicyError("policy must use canonical status/operations or legacy actions")
 
-        timeout = raw.get("action_timeout_seconds", 180)
-        if not isinstance(timeout, int) or not 1 <= timeout <= 900:
-            raise PolicyError("action_timeout_seconds must be between 1 and 900")
         return cls(tenant_id, host, port, audit_log, timeout, hashes, status, operations)
 
 
@@ -200,9 +212,13 @@ def make_handler(config: GatewayConfig):
         def log_message(self, _format: str, *_args: object) -> None:
             return
 
-        def _send(self, status: int, payload: dict[str, Any]) -> None:
-            data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        def _send(self, status: int, payload: dict[str, Any] | None, headers=None) -> None:
+            data = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
             self.send_response(status)
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            if config.mcp and status == 401:
+                self.send_header("WWW-Authenticate", 'Bearer realm="jump-os"')
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -224,6 +240,8 @@ def make_handler(config: GatewayConfig):
             if path == "/healthz":
                 self._send(HTTPStatus.OK, {"ok": True, "service": "tenant-gateway"})
                 return
+            if config.mcp:
+                return self._managed()
             if path == "/v1/capabilities":
                 role = self._authorize("viewer")
                 if role:
@@ -246,7 +264,18 @@ def make_handler(config: GatewayConfig):
                 return
             self._send(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
+        def _managed(self) -> None:
+            if self.path == "/mcp" and config.mcp:
+                return config.mcp.handle(self, audit)
+            self.close_connection = True
+            self._send(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
+
+        def do_DELETE(self) -> None:  # noqa: N802
+            return self._managed()
+
         def do_POST(self) -> None:  # noqa: N802
+            if config.mcp:
+                return self._managed()
             path = self.path.split("?", 1)[0]
             prefix = "/v1/operations/"
             operation_id = path.removeprefix(prefix) if path.startswith(prefix) else ""
