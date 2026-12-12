@@ -3,8 +3,10 @@
 import hashlib
 import http.client
 import json
+import os
 import secrets
 import socket
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -16,6 +18,15 @@ import tenant_gateway  # noqa: E402
 THEME = "theme-workshop-"
 PLUGIN = "plugin-example-"
 VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"]
+
+
+def fixture_acl(path, attribute="system.posix_acl_access", named_permissions=0):
+    # Linux POSIX ACL xattr v2. A named entry for the current UID works even in
+    # single-UID containers. The owner bits still govern access to this fixture.
+    entries = [(1, 6, -1), (2, named_permissions, os.getuid()), (4, 0, -1), (16, 0, -1), (32, 0, -1)]
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+    os.setxattr(path, attribute, acl)
+    return acl
 
 
 def sha(value):
@@ -126,8 +137,8 @@ class Fixture:
 
 
 def reviewed(preview, content):
-    return {"file": preview["file"], "content": content, "before_sha256": preview["before_sha256"],
-            "diff_sha256": preview["diff_sha256"]}
+    fields = ("file", "before_sha256", "diff_sha256", "metadata_sha256")
+    return {"content": content, **{k: preview[k] for k in fields if k in preview}}
 
 
 def rollback(receipt):

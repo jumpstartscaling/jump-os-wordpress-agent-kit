@@ -1,24 +1,15 @@
 import concurrent.futures
 import json
 import os
-import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mcp_fixture import Fixture, REPO, PLUGIN, THEME, VERSIONS, reviewed, rollback, sha, tenant_gateway
+from mcp_fixture import (Fixture, REPO, PLUGIN, THEME, VERSIONS, fixture_acl, reviewed,
+                         rollback, sha, tenant_gateway)
 import managed_files
 from managed_lifecycle import Lifecycle
-
-
-def fixture_acl(path, attribute="system.posix_acl_access"):
-    # Linux POSIX ACL xattr v2. A named entry for the current UID works even in
-    # single-UID containers. The owner bits still govern access to this fixture.
-    entries = [(1, 6, -1), (2, 0, os.getuid()), (4, 0, -1), (16, 0, -1), (32, 0, -1)]
-    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
-    os.setxattr(path, attribute, acl)
-    return acl
 
 
 class ConnectorTests(unittest.TestCase):
@@ -272,6 +263,117 @@ class ConnectorTests(unittest.TestCase):
         os.setxattr(self.style, "user.fixture", b"unsupported")
         self.assertEqual(f.call(THEME + "read", file="style.css")["error"], "unsafe_file")
 
+    def test_preservation_policy_is_boolean_and_staging_only(self):
+        f = self.f
+        for invalid in ("true", 1, None):
+            f.mcp["preserve_access_acl"] = invalid
+            with self.assertRaises(tenant_gateway.PolicyError):
+                f.load()
+        f.mcp.update(environment="live", preserve_access_acl=True)
+        f.mcp["grants"]["operator"] = [THEME + "read"]
+        with self.assertRaises(tenant_gateway.PolicyError):
+            f.load()
+
+    def test_staging_acl_roundtrip_preserves_metadata_and_checks_receipt(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        acl = fixture_acl(self.style)
+        # Inherited entries on the new inode may differ from those on the original.
+        fixture_acl(f.theme, "system.posix_acl_default", named_permissions=4)
+        original = self.style.read_bytes()
+        baseline = self.style.stat()
+        preview = f.call(THEME + "diff", file="style.css", content="new")
+        self.assertEqual(len(preview["metadata_sha256"]), 64)
+        self.assertNotIn("access_acl", preview)
+        args = reviewed(preview, "new")
+        self.assertEqual(f.call(THEME + "edit", "viewer", **args)["code"], -32602)
+        self.assertEqual(f.call(THEME + "edit", **args, access_acl=acl.hex())["code"], -32602)
+        self.assertEqual(f.call(THEME + "edit", **{**args, "metadata_sha256": "0"*64})["error"],
+                         "preview_mismatch")
+        receipt = f.call(THEME + "edit", **args)
+        self.assertEqual(self.style.read_bytes(), b"new")
+        self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
+        self.assertEqual(os.listxattr(f.vault / receipt["snapshot_id"]), [])
+        f.start()
+        self.assertTrue(f.call(THEME + "restore", **rollback(receipt))["restored"])
+        self.assertEqual(self.style.read_bytes(), original)
+        self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
+        restored = self.style.stat()
+        for key in ("st_uid", "st_gid", "st_mode", "st_mtime_ns"):
+            self.assertEqual(getattr(restored, key), getattr(baseline, key))
+        self.assertNotIn(acl.hex(), f.audit.read_text())
+
+    def test_stale_acl_refuses_preview_approval_and_restore_even_with_same_mode(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        file = f.theme / "functions.php"
+        file.write_text("<?php\n")
+        fixture_acl(file)
+        mode = file.stat().st_mode
+        proposed = "<?php\n// proposed\n"
+        old = f.call(THEME + "diff", file=file.name, content=proposed)
+        f.mcp["approved_php_diffs"] = [old["approval_sha256"]]
+        f.start()
+        fixture_acl(file, named_permissions=4)
+        self.assertEqual(file.stat().st_mode, mode)
+        self.assertEqual(f.call(THEME + "edit", **reviewed(old, proposed))["error"], "preview_mismatch")
+        current = f.call(THEME + "diff", file=file.name, content=proposed)
+        self.assertNotEqual(old["approval_sha256"], current["approval_sha256"])
+        args = reviewed(current, proposed)
+        self.assertEqual(f.call(THEME + "edit", **args)["error"], "php_diff_not_approved")
+        self.assertEqual(list(f.vault.iterdir()), [])
+        f.mcp["approved_php_diffs"] = [current["approval_sha256"]]
+        f.start()
+        receipt = f.call(THEME + "edit", **args)
+        fixture_acl(file)
+        self.assertEqual(f.call(THEME + "restore", **rollback(receipt))["error"], "snapshot_mismatch")
+        self.assertEqual(file.read_text(), proposed)
+        self.assertTrue((f.vault / receipt["snapshot_id"]).exists())
+
+    def test_staging_rechecks_unpublished_file_after_guard(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        acl = fixture_acl(self.style)
+        original = self.style.read_bytes()
+        args = reviewed(f.call(THEME + "diff", file=self.style.name, content="new"), "new")
+        check = managed_files.Root.check
+
+        def changed_temporary(root, *params):
+            check(root, *params)
+            for temporary in f.theme.glob(".jump-*"):
+                fixture_acl(temporary, named_permissions=4)
+
+        with patch.object(managed_files.Root, "check", changed_temporary):
+            self.assertEqual(f.call(THEME + "edit", **args)["error"], "verify_change_before_retry")
+        self.assertEqual(self.style.read_bytes(), original)
+        self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
+        self.assertFalse(list(f.theme.glob(".jump-*")))
+
+    def test_opt_in_refuses_failed_acl_copy_extra_attributes_and_snapshot_acl(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        original = self.style.read_bytes()
+        acl = fixture_acl(self.style)
+        args = reviewed(f.call(THEME + "diff", file=self.style.name, content="changed"), "changed")
+        for fault in (PermissionError, None):
+            with patch.object(managed_files.os, "setxattr", side_effect=fault):
+                self.assertEqual(f.call(THEME + "edit", **args)["error"], "verify_change_before_retry")
+            self.assertEqual(self.style.read_bytes(), original)
+            self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
+            self.assertFalse(list(f.theme.glob(".jump-*")))
+        receipt = f.call(THEME + "edit", **args)
+        fixture_acl(f.vault / receipt["snapshot_id"])
+        self.assertEqual(f.call(THEME + "restore", **rollback(receipt))["error"], "unsafe_file")
+        os.setxattr(self.style, "user.fixture", b"unsupported")
+        for action, params in (("diff", {"file": self.style.name, "content": "new"}), ("edit", args),
+                               ("restore", rollback(receipt))):
+            self.assertEqual(f.call(THEME + action, **params)["error"], "unsafe_file")
+        self.assertEqual(self.style.read_bytes(), b"changed")
+
     def test_add_cannot_publish_a_file_inheriting_an_access_acl(self):
         f = self.f
         name = "parts/new.css"
@@ -280,6 +382,53 @@ class ConnectorTests(unittest.TestCase):
         fixture_acl(f.theme / "parts", "system.posix_acl_default")
         self.assertIn("error", f.call(THEME + "add", **args))
         self.assertEqual(list((f.theme / "parts").iterdir()), [])
+        self.assertEqual(list(f.vault.iterdir()), [])
+
+    def test_opt_in_add_uses_kernel_inheritance_and_never_sets_its_own_acl(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        name = "main.js"
+        path = f.plugin / name
+        fixture_acl(f.plugin, "system.posix_acl_default", named_permissions=4)
+        args = reviewed(f.call(PLUGIN + "diff", file=name, content="new"), "new")
+        self.assertFalse(list(f.plugin.iterdir()))
+        fixture_acl(f.plugin, "system.posix_acl_default")
+        self.assertEqual(f.call(PLUGIN + "add", **args)["error"], "preview_mismatch")
+        self.assertFalse(list(f.vault.iterdir()))
+        args = reviewed(f.call(PLUGIN + "diff", file=name, content="new"), "new")
+        reference = f.plugin / "expected"
+        reference.write_bytes(b"")
+        expected = os.getxattr(reference, "system.posix_acl_access")
+        with patch.object(managed_files.os, "setxattr", side_effect=AssertionError):
+            receipt = f.call(PLUGIN + "add", **args)
+        self.assertEqual(path.read_text(), "new")
+        self.assertEqual(os.getxattr(path, "system.posix_acl_access"), expected)
+        self.assertEqual(path.stat().st_mode, reference.stat().st_mode)
+        fixture_acl(path, named_permissions=4)
+        self.assertEqual(f.call(PLUGIN + "restore", **rollback(receipt))["error"], "snapshot_mismatch")
+        self.assertTrue(path.exists())
+        os.setxattr(path, "system.posix_acl_access", expected)
+        self.assertTrue(f.call(PLUGIN + "restore", **rollback(receipt))["restored"])
+        self.assertFalse(path.exists())
+
+    def test_opt_in_add_refuses_unsupported_inheritance_probe(self):
+        f = self.f
+        f.mcp["preserve_access_acl"] = True
+        f.start()
+        fixture_acl(f.plugin, "system.posix_acl_default")
+        args = reviewed(f.call(PLUGIN + "diff", file="main.js", content="new"), "new")
+        open_fd = os.open
+
+        def no_tmpfile(path, flags, *params, **kwargs):
+            if flags & os.O_TMPFILE == os.O_TMPFILE:
+                raise OSError
+            return open_fd(path, flags, *params, **kwargs)
+
+        with patch.object(managed_files.os, "open", no_tmpfile):
+            self.assertIn("error", f.call(PLUGIN + "add", **args))
+        self.assertEqual(list(f.plugin.iterdir()), [])
+        self.assertEqual(list(f.vault.iterdir()), [])
 
     def test_access_acl_on_snapshot_or_restore_target_is_refused(self):
         for protected in ("snapshot", "target"):
