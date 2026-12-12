@@ -13,6 +13,7 @@ The following are public contracts:
 - Host Gateway `/v1/status`, `/v1/capabilities`, and named-operation semantics;
 - WordPress Bridge REST namespace and authorization behavior;
 - no arbitrary command, plugin path, or request argument acceptance.
+- as of 0.4.0-rc.1, the opt-in [managed MCP contract](docs/MANAGED-MCP.md), exact file enums, lifecycle receipts and read-only live mode. The new host ZIP is an additive release asset.
 
 ## Compatibility rules
 

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import subprocess
 from pathlib import Path
 
-from managed_files import HEX, ROOT, Refused, encoded
+if __package__:
+    from .managed_files import HEX, ROOT, Refused, encoded
+else:
+    from managed_files import HEX, ROOT, Refused, encoded
 
 
 class Lifecycle:
@@ -45,8 +49,19 @@ class Lifecycle:
         if len(set(self.commands.values())) != len(self.commands):
             raise ValueError("use separate phase wrappers")
 
+    @staticmethod
+    def check_wrapper(command):
+        path = Path(command[-1])
+        for item in (path, *path.parents):
+            st = item.lstat()
+            if st.st_uid != 0 or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
+                raise Refused("unsafe_wrapper")
+            if item == path and (not stat.S_ISREG(st.st_mode) or not st.st_mode & 0o100):
+                raise Refused("unsafe_wrapper")
+
     def run(self, phase, receipt=None):
         try:
+            self.check_wrapper(self.commands[phase])
             result = subprocess.run(
                 self.commands[phase], check=True, shell=False, input=encoded(receipt) if receipt else b"",
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=self.timeout,

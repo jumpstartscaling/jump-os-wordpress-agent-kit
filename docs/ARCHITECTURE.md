@@ -39,7 +39,7 @@ An Editor is not an administrator. An operator token is not a shell. A site admi
 
 ## Host Gateway constraints
 
-The Host Gateway binds to loopback, and the owner's reverse proxy provides TLS and routing. Its private policy maps each lower-case capability ID to an exact root-owned wrapper. It never accepts a command, path, plugin file, container name, SQL, or dynamic argument from the network.
+In standalone mode the Host Gateway binds to loopback, and the owner's reverse proxy provides TLS and routing. Its private policy maps each lower-case capability ID to an exact root-owned wrapper. It never accepts a command, path, plugin file, container name, SQL, or dynamic argument from the network.
 
 - The service identity has no login shell, Docker group, or general sudo.
 - Every sudoers entry is one exact wrapper with no wildcard arguments.
@@ -50,6 +50,12 @@ The Host Gateway binds to loopback, and the owner's reverse proxy provides TLS a
 ## WordPress Bridge constraints
 
 The Bridge stores only password hashes in WordPress options. Its Settings screen is admin-only. It exposes only the exact plugin files the site owner listed, never a plugin path supplied by an API caller. The base bridge deliberately omits update operations because it cannot prove a portable, restorable pre-update backup across providers.
+
+## Managed MCP
+
+[Managed mode](MANAGED-MCP.md) is a dedicated Host Gateway instance with a single installation, per-file capabilities and role grants. A reverse proxy terminates TLS. A bearer-bound MCP session can address only enumerated files and named actions. The gateway stores private content-addressed preimages, and its restore route requires the exact postimage. The Python recovery path can operate with WordPress broken. The bridge disables direct REST writes and accepts staging lifecycle IDs only from WP-CLI.
+
+A PHP change can run as the site user. Review the complete patch and approve its site-bound digest outside MCP. Keep web, gateway and policy permissions separate. The host operator must verify filesystem and database separation, exclusive writer coordination and the offline backup wrappers. A site label alone proves none of these. See [fixture coverage](MCP-VERIFICATION.md).
 
 ## Threat model and limits
 

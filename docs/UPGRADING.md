@@ -7,6 +7,12 @@
 3. For a host gateway, validate the policy with the new code before restarting the existing service.
 4. For a WordPress Bridge, test the new ZIP on provider staging when available, then verify anonymous `401`, viewer read-only behavior, and the operator’s exact allowlist.
 
+## v0.3.x to v0.4.0-rc.1
+
+Standalone policies and plugin settings keep their existing behavior. Install the full gateway directory as one unit. The candidate adds a separate [managed MCP profile](MANAGED-MCP.md) with a new listener, explicit per-file/role grants and separate tokens. Start with read-only staging, a verified installation identity and a private backup location. Defining `JUMP_OS_MANAGED_SITE` disables standalone bridge writes, including previously configured activations. Record existing grants before switching.
+
+Prove the upgrade and restoration in staging. To back out, disable the MCP proxy route and service first, reconcile pending changes against the recorded hashes, then restore the previously verified plugin and policy. Preserve snapshot files and the matching gateway version for recovery. Review old standalone grants before removing the managed constant or reverting the bridge, since doing so can re-enable direct activation.
+
 ## v0.1 host gateway to v0.3+
 
 The original policy used an `actions` object. The current gateway accepts it and translates only these legacy names:

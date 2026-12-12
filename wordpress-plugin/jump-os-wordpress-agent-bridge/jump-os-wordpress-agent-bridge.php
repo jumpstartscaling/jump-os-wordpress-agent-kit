@@ -284,7 +284,8 @@ final class Jump_OS_WordPress_Agent_Bridge {
         if ( ! is_array( $config ) || 'staging' !== ( $config['environment'] ?? null )
             || ! is_string( $config['tenant_id'] ?? null ) || ! preg_match( '/\A[a-z][a-z0-9-]{0,63}\z/', $config['tenant_id'] )
             || ! is_string( $config['site_url'] ?? null ) || ! is_array( $config['operations'] ?? null )
-            || is_multisite() ) {
+            || is_multisite() || ABSPATH . 'wp-content/plugins' !== untrailingslashit( WP_PLUGIN_DIR )
+            || ABSPATH . 'wp-content/themes' !== untrailingslashit( get_theme_root() ) ) {
             return false;
         }
         $url = parse_url( $config['site_url'] );
@@ -299,7 +300,8 @@ final class Jump_OS_WordPress_Agent_Bridge {
         return realpath( $root ) === $root && is_dir( $root )
             && is_dir( $root . '/' . $directory ) && realpath( $root . '/' . $directory ) === $root . '/' . $directory
             && is_file( $root . '/' . $directory . '/' . $file )
-            && realpath( $root . '/' . $directory . '/' . $file ) === $root . '/' . $directory . '/' . $file;
+            && realpath( $root . '/' . $directory . '/' . $file ) === $root . '/' . $directory . '/' . $file
+            && ( stat( $root . '/' . $directory . '/' . $file )['nlink'] ?? 0 ) === 1;
     }
 
     private static function update_tree_is_local( $directory ) {

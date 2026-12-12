@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """A small, tenant-scoped gateway for fixed host-maintenance operations.
 
-The network API accepts a capability identifier only. Commands, plugin names,
-paths, container names, and database credentials stay in an owner-controlled
-policy and are never supplied by a recipient.
+Standalone operations accept capability identifiers only. Dedicated managed
+policies opt into MCP tools with exact file enums and fixed lifecycle wrappers.
 """
 
 from __future__ import annotations
@@ -23,7 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from mcp_gateway import Connector
+if __package__:
+    from .mcp_gateway import Connector, Refused
+else:
+    from mcp_gateway import Connector, Refused
 
 
 ROLE_ORDER = {"viewer": 0, "operator": 1}
@@ -132,7 +134,7 @@ class GatewayConfig:
                 raise PolicyError("use a dedicated MCP policy with separate role tokens")
             try:
                 connector = Connector(raw["mcp"], tenant_id, timeout)
-            except (AttributeError, KeyError, ValueError, TypeError, OSError, RuntimeError) as exc:
+            except (AttributeError, KeyError, ValueError, TypeError, OSError, RuntimeError, Refused) as exc:
                 raise PolicyError("invalid MCP policy or unavailable private directories") from exc
             return cls(tenant_id, host, port, audit_log, timeout, hashes, None, {}, connector)
 

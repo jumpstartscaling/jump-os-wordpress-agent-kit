@@ -37,6 +37,7 @@ class Fixture:
         self.audit = self.root / "audit.jsonl"
         self.mcp = {
             "site_url": "https://fixture.invalid/", "environment": "staging",
+            "installation_id": f"{self.site.stat().st_dev}:{self.site.stat().st_ino}",
             "installation": str(self.site), "snapshots": str(self.vault),
             "origins": ["https://client.invalid"],
             "roots": {

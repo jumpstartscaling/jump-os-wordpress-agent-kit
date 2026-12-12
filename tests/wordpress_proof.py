@@ -54,7 +54,10 @@ require 'index.php';
 
 
 def run(*command, cwd=None):
-    return subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, check=True).stdout.strip()
+    result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise RuntimeError("Fixture command failed: " + Path(command[0]).name)
+    return result.stdout.strip()
 
 
 def install(root, archives):
@@ -90,7 +93,7 @@ add_filter('pre_wp_mail', '__return_true');
 def tls_pair(root):
     cert, key = root / "loopback.crt", root / "loopback.key"
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
-        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert, "-quiet")
+        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert)
     server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server.load_cert_chain(cert, key)
     return server, ssl.create_default_context(cafile=cert)
@@ -122,6 +125,7 @@ async def prove(f, wp, evidence):
         f.start(server)
         # Test harness only. Substitute four fixed local commands for private sudo wrappers.
         lifecycle = f.config.mcp.handlers[PLUGIN].args[0]
+        lifecycle.check_wrapper = lambda _: None  # Only fixture subprocesses, no sudo.
         for verb in ("snapshot", "state", "restore"):
             lifecycle.commands[verb] = (os.sys.executable, str(REPO / "tests/fixtures/sqlite_backup.py"),
                                          str(f.root), verb)

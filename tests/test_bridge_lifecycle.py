@@ -19,10 +19,10 @@ class WordPressBridgeLifecycleTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.site = Path(temporary.name).resolve()
         self.files = {
-            "plugins/fixture-plugin/fixture-plugin.php": "1.0.0",
-            "plugins/jump-os-wordpress-agent-bridge/jump-os-wordpress-agent-bridge.php": "0.4.0",
-            "themes/fixture-theme/style.css": "1.0.0",
-            "themes/fallback-theme/style.css": "1.0.0",
+            "wp-content/plugins/fixture-plugin/fixture-plugin.php": "1.0.0",
+            "wp-content/plugins/jump-os-wordpress-agent-bridge/jump-os-wordpress-agent-bridge.php": "0.4.0",
+            "wp-content/themes/fixture-theme/style.css": "1.0.0",
+            "wp-content/themes/fallback-theme/style.css": "1.0.0",
             "unpacked/fixture-plugin/fixture-plugin.php": "2.0.0",
             "unpacked/fixture-theme/style.css": "2.0.0",
             "unpacked/another-plugin/fixture-plugin.php": "2.0.0",
@@ -110,7 +110,7 @@ class WordPressBridgeLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as sibling:
             sibling = Path(sibling)
             (sibling / "fixture-plugin.php").write_text("1.0.0", encoding="utf-8")
-            target = self.site / "plugins/fixture-plugin"
+            target = self.site / "wp-content/plugins/fixture-plugin"
             shutil.rmtree(target)
             target.symlink_to(sibling, target_is_directory=True)
             outcome = self.invoke("plugin-activate")

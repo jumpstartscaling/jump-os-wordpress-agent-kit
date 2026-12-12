@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from mcp_fixture import Fixture, PLUGIN, THEME, VERSIONS, reviewed, rollback, sha, tenant_gateway
+from mcp_fixture import Fixture, REPO, PLUGIN, THEME, VERSIONS, reviewed, rollback, sha, tenant_gateway
 import managed_files
 from managed_lifecycle import Lifecycle
 
@@ -39,11 +39,12 @@ class ConnectorTests(unittest.TestCase):
         init = {"jsonrpc": "2.0", "id": "test", "method": "initialize", "params": {
             "protocolVersion": VERSIONS[0], "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}}}
         self.assertEqual(f.send(json.dumps(init))[0], 200)
-        h = {"MCP-Session-Id": f.session_id}
+        h = {"MCP-Session-Id": f.session_id, "MCP-Protocol-Version": VERSIONS[0]}
         self.assertEqual(f.send(msg, headers=h)[0], 400)
         self.assertEqual(f.send('{"jsonrpc":"2.0","method":"notifications/initialized"}', headers=h), (202, None))
         self.assertEqual(f.send(msg, headers={**h, "MCP-Protocol-Version": VERSIONS[1]})[0], 400)
-        self.assertEqual(f.send(msg, headers=h)[0], 200)  # Use session-negotiated version.
+        self.assertEqual(f.send(msg, headers={"MCP-Session-Id": h["MCP-Session-Id"]})[0], 400)
+        self.assertEqual(f.send(msg, headers=h)[0], 200)
 
     def test_transport_rejects_unauthorized_origin_content_type_size_and_unknowns(self):
         f = self.f
@@ -105,7 +106,7 @@ class ConnectorTests(unittest.TestCase):
         f = self.f
         for name in ("../wp-config.php", "/etc/passwd", "a/../../b.js", "a//c.php", "%2e%2e/style.css",
                      "wp-config.php", ".env", ".htaccess", "config.php", "private/key.php", "x\\y.php",
-                     "vendor/lib.php", "style.css\0.js", "credentials.txt", "data.sql", ".git/index.php"):
+                     "vendor/lib.php", "style.css\0.js", "credentials.txt", "data.sql", ".git/index.php", "backdoor.php.css", "wp-load.php"):
             with self.subTest(name=name):
                 self.assertEqual(f.call(THEME + "read", file=name)["code"], -32602)
                 self.assertFalse(managed_files.safe_file(name))
@@ -114,7 +115,7 @@ class ConnectorTests(unittest.TestCase):
         with self.assertRaises(tenant_gateway.PolicyError):
             f.load()
         del files["wp-config.php"]
-        for field, invalid in (("installation", str(f.site) + "/../wordpress"),
+        for field, invalid in (("installation_id", "0:0"), ("installation", str(f.site) + "/../wordpress"),
                                ("snapshots", str(f.site / "wp-content"))):
             old = f.mcp[field]
             f.mcp[field] = invalid
@@ -155,6 +156,7 @@ class ConnectorTests(unittest.TestCase):
     def test_exact_diff_preconditions_restore_mode_bytes_and_replay(self):
         f = self.f
         original = self.style.read_bytes()
+        mtime = self.style.stat().st_mtime_ns
         new = "body {color: green;}\n"
         preview = f.call(THEME + "diff", file="style.css", content=new)
         self.assertIn("\\ No newline at end of file", preview["diff"])
@@ -172,6 +174,7 @@ class ConnectorTests(unittest.TestCase):
         f.start()
         self.assertTrue(f.call(THEME + "restore", **rollback(receipt))["restored"])
         self.assertEqual(self.style.read_bytes(), original)
+        self.assertEqual(self.style.stat().st_mtime_ns, mtime)
         self.assertEqual(self.style.stat().st_mode & 0o777, 0o640)
         self.assertIn("error", f.call(THEME + "restore", **rollback(receipt)))
 
@@ -222,6 +225,59 @@ class ConnectorTests(unittest.TestCase):
         self.assertTrue(f.call(THEME + "restore", file="style.css", snapshot_id=receipt["snapshot_id"],
                                after_sha256=receipt["after_sha256"])["restored"])
         self.assertEqual(original, self.style.read_bytes())
+
+    def test_template_profiles_default_to_read_only_and_reject_mixed_authority(self):
+        f = self.f
+        urls = set()
+        for environment in ("staging", "live"):
+            example = json.loads((REPO / f"examples/managed-{environment}.template.json").read_text())
+            urls.add(example["mcp"]["site_url"])
+            for key in ("installation", "installation_id", "snapshots"):
+                example["mcp"][key] = f.mcp[key]
+            for key in ("audit_log", "token_hashes"):
+                example[key] = f.policy[key]
+            f.policy = example
+            config = f.load()
+            self.assertEqual(config.mcp.environment, environment)
+            for names in config.mcp.grants.values():
+                self.assertTrue(all(config.mcp.tools[n]["annotations"]["readOnlyHint"] for n in names))
+            f.policy["operations"] = {}
+            with self.assertRaises(tenant_gateway.PolicyError):
+                f.load()
+        self.assertEqual(len(urls), 2)
+
+    def test_metadata_acls_untrusted_wrappers_and_plugin_code_are_refused(self):
+        f = self.f
+        with patch.object(managed_files.os, "listxattr", return_value=["system.posix_acl_access"]):
+            self.assertEqual(f.call(THEME + "read", file="style.css")["error"], "unsafe_file")
+        with self.assertRaises(managed_files.Refused):
+            Lifecycle.check_wrapper(("/usr/bin/sudo", "-n", str(self.style)))
+        denied = f.call(PLUGIN + "diff", file="main.js", content="<?php echo 42;")
+        self.assertEqual(denied["error"], "unexpected_executable_content")
+
+    def test_nested_mount_and_last_moment_external_change_are_refused(self):
+        f = self.f
+        real_identity = managed_files.identity
+        child = (f.theme / "parts").stat().st_ino
+
+        def different_mount(fd):
+            dev, inode, mount = real_identity(fd)
+            return [dev, inode, mount + int(inode == child)]
+
+        with patch.object(managed_files, "identity", different_mount):
+            result = f.call(THEME + "diff", file="parts/new.css", content="new")
+            self.assertEqual(result["error"], "mount_crossing")
+        args = reviewed(f.call(THEME + "diff", file="style.css", content="mine"), "mine")
+        real_persist = managed_files.persist
+
+        def external_change(parent, name, *params):
+            if name == "style.css":
+                self.style.write_text("external update")
+            return real_persist(parent, name, *params)
+
+        with patch.object(managed_files, "persist", external_change):
+            self.assertIn("error", f.call(THEME + "edit", **args))
+        self.assertEqual(self.style.read_text(), "external update")
 
     def test_two_writers_same_preview_one_wins(self):
         f = self.f

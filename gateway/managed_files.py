@@ -22,6 +22,7 @@ READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 PROTECTED = re.compile(
     r"(^|[._-])(wp-config|config|settings|secrets?|credentials?|passwd|passwords?|"
     r"private|tokens?|keys?|auth|database|backup|backups|debug|vendor|node_modules|"
+    r"wp-load|wp-login|wp-settings|wp-cron|htaccess|htpasswd|user.ini|env|bak|pem|sql|"
     r"jump-os-wordpress-agent-bridge)([._-]|$)", re.I,
 )
 
@@ -50,6 +51,7 @@ def safe_file(name) -> bool:
         len(parts) <= 12
         and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", p)
                 and ".." not in p and not PROTECTED.search(p) for p in parts)
+        and not re.search(r"\.(php[0-9]*|phar|phtml|cgi|pl|sh|inc)(\.|/)", name, re.I)
         and Path(name).suffix in {".php", ".css", ".js", ".html", ".txt"}
     )
 
@@ -97,16 +99,16 @@ def read_regular(parent, name, limit, absent=False):
     with os.fdopen(fd, "rb") as stream:
         st = os.fstat(fd)
         if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o7000
-                or identity(fd)[2] != identity(parent)[2]):
+                or identity(fd)[2] != identity(parent)[2] or os.listxattr(fd)):
             raise Refused("unsafe_file")
         data = stream.read(limit + 1)
         if len(data) > limit or b"\0" in data:
             raise Refused("unsupported_file")
         return {"content": data.decode("utf-8"), "sha256": digest(data),
-                "mode": stat.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid}
+                "mode": stat.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid, "mtime_ns": st.st_mtime_ns}
 
 
-def persist(parent, name, data, mode=0o600, owner=None, replace=False):
+def persist(parent, name, data, mode=0o600, owner=None, replace=False, guard=None, mtime_ns=None):
     """Write out of view, fsync, then publish. link() refuses to clobber an addition."""
     temporary = ".jump-" + secrets.token_hex(16)
     fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=parent)
@@ -117,7 +119,13 @@ def persist(parent, name, data, mode=0o600, owner=None, replace=False):
             if owner:
                 os.fchown(fd, *owner)
             os.fchmod(fd, mode)
+            if mtime_ns is not None:
+                os.utime(fd, ns=(os.fstat(fd).st_atime_ns, mtime_ns))
+            if os.listxattr(fd):
+                raise Refused("unsupported_file_metadata")
             os.fsync(fd)
+        if guard:
+            guard()
         if replace:
             os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
         else:
@@ -146,13 +154,15 @@ def patch(label, before, after):
 class Store:
     """Content-addressed, single-use snapshots outside the document root."""
 
-    def __init__(self, installation, snapshots, scope):
+    def __init__(self, installation, snapshots, scope, installation_id):
         self.installation = canonical_directory(installation)
         self.snapshots = canonical_directory(snapshots)
         if self.snapshots.is_relative_to(self.installation) or self.installation.is_relative_to(self.snapshots):
             raise ValueError("snapshots must be separate")
         with directory(self.installation) as site, directory(self.snapshots) as vault:
             self.site_id, self.vault_id = identity(site), identity(vault)
+            if installation_id != f"{self.site_id[0]}:{self.site_id[1]}":
+                raise ValueError("installation identity mismatch")
             st = os.fstat(vault)
             if st.st_uid != os.geteuid() or st.st_mode & 0o077:
                 raise ValueError("snapshots must be private to the gateway")
@@ -225,7 +235,10 @@ class Root:
 
     def check(self, site, parent, file, before):
         with self.parent(site, file) as fresh:
-            if identity(fresh) != identity(parent) or read_regular(fresh, Path(file).name, LIMIT, True) != before:
+            actual = read_regular(fresh, Path(file).name, LIMIT, True)
+            if actual and before and "mtime_ns" not in before:
+                actual.pop("mtime_ns")
+            if identity(fresh) != identity(parent) or actual != before:
                 raise Refused("file_changed")
 
     def call(self, site, vault, action, args, approved_php):
@@ -243,6 +256,8 @@ class Root:
                 return self.restore(site, vault, parent, file, before, args)
             content = args["content"]
             data = content.encode()
+            if not file.endswith(".php") and b"<?" in data:
+                raise Refused("unexpected_executable_content")
             if len(data) > LIMIT or b"\0" in data or not data:
                 raise Refused("unsupported_content")
             if before and before["content"] == content:
@@ -271,9 +286,9 @@ class Root:
             after = {**metadata, "sha256": receipt["after_sha256"]}
             key = self.store.save(vault, {"root": self.name, "file": file, "before": before,
                                           "after": after, "parent": identity(parent)[:2]})
-            self.check(site, parent, file, before)
             try:
-                persist(parent, name, data, metadata["mode"], (metadata["uid"], metadata["gid"]), bool(before))
+                persist(parent, name, data, metadata["mode"], (metadata["uid"], metadata["gid"]),
+                        bool(before), lambda: self.check(site, parent, file, before))
                 self.check(site, parent, file, {**after, "content": content})
             except (Refused, OSError, UnicodeError) as exc:
                 raise Refused("verify_change_before_retry", snapshot_id=key, after_sha256=after["sha256"]) from exc
@@ -285,7 +300,7 @@ class Root:
         if (record.get("root") != self.name or record.get("file") != file
                 or identity(parent)[:2] != record["parent"] or not current
                 or args["after_sha256"] != current["sha256"]
-                or record["after"] != {k: v for k, v in current.items() if k != "content"}):
+                or record["after"] != {k: v for k, v in current.items() if k not in ("content", "mtime_ns")}):
             raise Refused("snapshot_mismatch")
         before = record["before"]
         self.check(site, parent, file, current)
@@ -293,7 +308,8 @@ class Root:
             os.unlink(Path(file).name, dir_fd=parent)
         else:
             persist(parent, Path(file).name, before["content"].encode(), before["mode"],
-                    (before["uid"], before["gid"]), True)
+                    (before["uid"], before["gid"]), True,
+                    lambda: self.check(site, parent, file, current), before["mtime_ns"])
         os.fsync(parent)
         self.check(site, parent, file, before)
         self.store.consume(vault, key)

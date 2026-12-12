@@ -3,7 +3,7 @@
 // Exercise the bridge's WP-CLI and REST adapters with local fixtures and minimal WordPress API doubles.
 list( , $bridge, $site, $operation, $scenario ) = $argv;
 define( 'ABSPATH', $site . '/' );
-define( 'WP_PLUGIN_DIR', $site . '/plugins' );
+define( 'WP_PLUGIN_DIR', $site . '/wp-content/plugins' );
 define( 'WP_CLI', true );
 
 $fixture_operations = array();
@@ -148,7 +148,7 @@ function wp_check_password( $token, $hash ) { return $token === $hash; }
 function wp_json_encode( $value ) { return json_encode( $value ); }
 function untrailingslashit( $value ) { return rtrim( $value, '/\\' ); }
 function is_multisite() { return 'multisite' === $GLOBALS['scenario']; }
-function get_theme_root( $slug = '' ) { return ABSPATH . 'themes'; }
+function get_theme_root( $slug = '' ) { return ABSPATH . 'wp-content/themes'; }
 function wp_get_theme( $slug, $root ) { return new Fixture_Theme( $slug ); }
 function get_stylesheet() { return $GLOBALS['fixture_theme']; }
 function validate_theme_requirements( $slug ) { return true; }

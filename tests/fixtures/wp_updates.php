@@ -53,13 +53,29 @@ function fixture_command( $command ) {
     $stdout = stream_get_contents( $pipes[1] );
     fclose( $pipes[1] );
     if ( 0 !== proc_close( $process ) ) {
-        throw new RuntimeException( 'Fixture command failed: ' . implode( ' ', $command ) );
+        throw new RuntimeException( 'Fixture subprocess failed.' );
     }
     return trim( $stdout );
 }
 
 $fixture = sys_get_temp_dir() . '/jump-os-wp-updates-' . bin2hex( random_bytes( 6 ) );
-mkdir( $fixture, 0700 );
+if ( ! mkdir( $fixture, 0700 ) ) {
+    throw new RuntimeException( 'Could not create a disposable site.' );
+}
+register_shutdown_function( static function () use ( $fixture ) {
+    $entries = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator( $fixture, FilesystemIterator::SKIP_DOTS ),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ( $entries as $entry ) {
+        if ( $entry->isDir() && ! $entry->isLink() ) {
+            rmdir( $entry->getPathname() );
+        } else {
+            unlink( $entry->getPathname() );
+        }
+    }
+    rmdir( $fixture );
+} );
 $site = $fixture . '/wordpress';
 $content = $site . '/wp-content';
 fixture_command( array( 'unzip', '-q', $argv[1], '-d', $fixture ) );
@@ -123,7 +139,7 @@ $wp = static function ( ...$args ) use ( $argv, $site ) {
     return fixture_command( array_merge( $command, array( $argv[3], '--path=' . $site, '--quiet' ), $args ) );
 };
 $wp( 'core', 'install', '--url=https://stage.example.test', '--title=Fixture', '--admin_user=fixture-admin',
-    '--admin_password=fixture-only-password', '--admin_email=fixture@example.test', '--skip-email' );
+    '--admin_password=' . bin2hex( random_bytes( 24 ) ), '--admin_email=fixture@example.test', '--skip-email' );
 $wp( 'plugin', 'activate', 'jump-os-wordpress-agent-bridge', 'fixture-plugin' );
 $wp( 'theme', 'activate', 'fixture-theme' );
 echo 'WordPress ', $wp( 'core', 'version' ), "\n";
@@ -143,4 +159,3 @@ foreach ( $extensions as $type => list( $name, $file, $header ) ) {
     }
     echo $operation, ' ', $target, ' ', $version, " active\n";
 }
-echo "Disposable fixture: ", $fixture, "\n";

@@ -10,8 +10,12 @@ import time
 from functools import partial
 from urllib.parse import urlsplit
 
-from managed_files import HEX, LIMIT, VERBS, Refused, Root, Store, digest
-from managed_lifecycle import Lifecycle
+if __package__:
+    from .managed_files import HEX, LIMIT, VERBS, Refused, Root, Store, digest
+    from .managed_lifecycle import Lifecycle
+else:
+    from managed_files import HEX, LIMIT, VERBS, Refused, Root, Store, digest
+    from managed_lifecycle import Lifecycle
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 MAX_REQUEST = 1024 * 1024
@@ -68,7 +72,7 @@ class Connector:
                 or not all(origin(o) for o in self.origins)):
             raise ValueError("invalid site identity or origin")
         self.info = {"tenant_id": tenant, "environment": self.environment, "site_url": url}
-        self.store = Store(config["installation"], config["snapshots"], self.info)
+        self.store = Store(config["installation"], config["snapshots"], self.info, config["installation_id"])
         self.approved = config.get("approved_php_diffs", [])
         if not isinstance(self.approved, list) or not all(HEX.fullmatch(d) for d in self.approved):
             raise ValueError("invalid PHP approval")
@@ -167,7 +171,8 @@ class Connector:
             if (not session or session["expires"] <= time.monotonic()
                     or session["token"] != digest(headers["Authorization"].encode())):
                 return 404
-            if headers.get("MCP-Protocol-Version", session["version"]) != session["version"]:
+            # The March transport predates the mandatory protocol version header.
+            if headers.get("MCP-Protocol-Version", "2025-03-26") != session["version"]:
                 return 400
             if method == "initialize":
                 return 400

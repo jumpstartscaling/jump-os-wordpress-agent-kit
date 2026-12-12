@@ -1,0 +1,35 @@
+{
+  "tenant_id": "sample-live",
+  "host": "127.0.0.1",
+  "port": 8791,
+  "audit_log": "/var/log/jump-tenant-gateway/live.jsonl",
+  "action_timeout_seconds": 300,
+  "token_hashes": {
+    "viewer": ["replace-with-unique-live-viewer-sha256"],
+    "operator": ["replace-with-unique-live-operator-sha256"]
+  },
+  "mcp": {
+    "environment": "live",
+    "site_url": "https://live.example.invalid/",
+    "installation": "<canonical-installation-directory>",
+    "installation_id": "<decimal-device>:<inode>",
+    "snapshots": "<private-directory-outside-web-root>",
+    "origins": [],
+    "approved_php_diffs": [],
+    "roots": {
+      "theme-workshop": {
+        "front-page.php": ["read", "diff"],
+        "page-contact.php": ["read", "diff"],
+        "functions.php": ["read", "diff"]
+      },
+      "plugin-example": {
+        "main.js": ["read", "diff"]
+      }
+    },
+    "lifecycle": {},
+    "grants": {
+      "viewer": ["theme-workshop-read", "theme-workshop-diff", "plugin-example-read", "plugin-example-diff"],
+      "operator": ["theme-workshop-read", "theme-workshop-diff", "plugin-example-read", "plugin-example-diff"]
+    }
+  }
+}
