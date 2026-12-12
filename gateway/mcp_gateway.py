@@ -66,8 +66,14 @@ class Connector:
         self.session_lock = threading.Lock()
         self.environment = config["environment"]
         preserve_acl = config.get("preserve_access_acl", False)
-        if type(preserve_acl) is not bool or (preserve_acl and self.environment != "staging"):
-            raise ValueError("access ACL preservation requires staging")
+        if type(preserve_acl) is not bool:
+            raise ValueError("access ACL preservation must be boolean")
+        if self.environment == "live":
+            if config.get("approved_php_diffs") or config.get("lifecycle"):
+                raise ValueError("live cannot hold PHP approvals or lifecycle bindings")
+            if preserve_acl and any(set(actions) - {"read", "diff"}
+                                    for files in config["roots"].values() for actions in files.values()):
+                raise ValueError("live ACL support requires explicitly read-only roots")
         self.origins = config.get("origins", [])
         url = config["site_url"]
         if (self.environment not in {"staging", "live"} or not re.fullmatch("[a-z][a-z0-9-]{0,63}", tenant)
@@ -245,7 +251,7 @@ class Connector:
                     raise InvalidParams
                 result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                           "capabilities": {"tools": {"listChanged": False}},
-                          "serverInfo": {"name": "jump-os-wordpress", "version": "0.4.0-rc.1"}}
+                          "serverInfo": {"name": "jump-os-wordpress", "version": "0.4.0-rc.2"}}
                 key = self.initialize(headers, result["protocolVersion"])
                 return 200, {"jsonrpc": "2.0", "id": request_id, "result": result}, {"MCP-Session-Id": key}
             elif method == "ping":

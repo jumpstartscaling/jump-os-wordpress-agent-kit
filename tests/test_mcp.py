@@ -263,7 +263,7 @@ class ConnectorTests(unittest.TestCase):
         os.setxattr(self.style, "user.fixture", b"unsupported")
         self.assertEqual(f.call(THEME + "read", file="style.css")["error"], "unsafe_file")
 
-    def test_preservation_policy_is_boolean_and_staging_only(self):
+    def test_preservation_policy_rejects_non_boolean_and_writable_live_roots(self):
         f = self.f
         for invalid in ("true", 1, None):
             f.mcp["preserve_access_acl"] = invalid
@@ -271,6 +271,32 @@ class ConnectorTests(unittest.TestCase):
                 f.load()
         f.mcp.update(environment="live", preserve_access_acl=True)
         f.mcp["grants"]["operator"] = [THEME + "read"]
+        with self.assertRaises(tenant_gateway.PolicyError):
+            f.load()
+
+    def test_live_acl_review_has_no_mutation_routes_or_operator(self):
+        f = self.f
+        f.mcp.update(environment="live", preserve_access_acl=True,
+                     roots={"theme-workshop": {"style.css": ["read", "diff"]}})
+        f.mcp["grants"]["operator"] = []
+        f.policy["token_hashes"]["operator"] = []
+        acl = fixture_acl(self.style, named_permissions=4)
+        original = self.style.read_bytes()
+        f.start()
+        self.assertEqual(f.send("{}", role="operator")[0], 401)
+        self.assertEqual(set(f.config.mcp.tools), {"site-info", THEME+"read", THEME+"diff"})
+        self.assertEqual(f.call(THEME+"read", "viewer", file="style.css")["content"], original.decode())
+        preview = f.call(THEME+"diff", "viewer", file="style.css", content="new")
+        self.assertIn("metadata_sha256", preview)
+        self.assertEqual(f.call(THEME+"edit", "viewer", **reviewed(preview, "new"))["code"], -32602)
+        self.assertEqual(self.style.read_bytes(), original)
+        self.assertEqual(os.getxattr(self.style, "system.posix_acl_access"), acl)
+        self.assertEqual(list(f.vault.iterdir()), [])
+        f.mcp["approved_php_diffs"] = ["a"*64]
+        with self.assertRaises(tenant_gateway.PolicyError):
+            f.load()
+        f.mcp["approved_php_diffs"] = []
+        f.mcp["grants"]["operator"] = [THEME+"read"]
         with self.assertRaises(tenant_gateway.PolicyError):
             f.load()
 

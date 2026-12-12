@@ -332,6 +332,8 @@ class Root:
                 raise Refused("file_changed")
 
     def call(self, site, vault, action, args, approved_php):
+        if self.store.scope["environment"] != "staging" and action not in {"read", "diff"}:
+            raise Refused("read_only_site")
         file = args["file"]
         if not safe_file(file) or action not in self.files.get(file, []):
             raise Refused("file_not_granted")

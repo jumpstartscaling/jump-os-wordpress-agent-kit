@@ -60,14 +60,15 @@ def run(*command, cwd=None):
     return result.stdout.strip()
 
 
-def install(root, archives):
+def install(root, archives, bridge_zip=None):
     for name, dest in (("wordpress.zip", root), ("sqlite.zip", root / "wordpress/wp-content/plugins")):
         with zipfile.ZipFile(archives / name) as archive:
             archive.extractall(dest)
     f = Fixture(root)
     content = f.site / "wp-content"
     shutil.copy(content / "plugins/sqlite-database-integration/db.copy", content / "db.php")
-    shutil.copytree(REPO / "wordpress-plugin", content / "plugins", dirs_exist_ok=True)
+    if bridge_zip is None:
+        shutil.copytree(REPO / "wordpress-plugin", content / "plugins", dirs_exist_ok=True)
     shutil.copytree(REPO / "tests/fixtures/wp-content/themes/workshop", f.theme, dirs_exist_ok=True)
     (f.site / "wp-config.php").write_text(SITE_CONFIG)
     (f.plugin / "example.php").write_text("<?php\n/* Plugin Name: Fixture only */\n")
@@ -80,7 +81,10 @@ add_filter('pre_wp_mail', '__return_true');
     wp = [shutil.which("php"), str(archives / "wp-cli.phar"), "--path=" + str(f.site), "--no-color"]
     run(*wp, "core", "install", "--url=https://fixture.invalid", "--title=Workshop", "--admin_user=fixture",
         "--admin_password=" + secrets.token_urlsafe(32), "--admin_email=fixture@example.invalid", "--skip-email")
-    run(*wp, "plugin", "activate", "jump-os-wordpress-agent-bridge")
+    if bridge_zip:
+        run(*wp, "plugin", "install", str(bridge_zip), "--activate")
+    else:
+        run(*wp, "plugin", "activate", "jump-os-wordpress-agent-bridge")
     run(*wp, "theme", "activate", "workshop")
     print("WordPress", run(*wp, "core", "version"), "SQLite", run(*wp, "eval", "echo DB_ENGINE;"))
     f.mcp["lifecycle"] = {PLUGIN: {"target": "example/example.php", **{

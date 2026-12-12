@@ -6,7 +6,7 @@
   "action_timeout_seconds": 300,
   "token_hashes": {
     "viewer": ["replace-with-unique-staging-viewer-sha256"],
-    "operator": ["replace-with-unique-staging-operator-sha256"]
+    "operator": []
   },
   "mcp": {
     "environment": "staging",
@@ -15,6 +15,7 @@
     "installation_id": "<decimal-device>:<inode>",
     "snapshots": "<private-directory-outside-web-root>",
     "origins": [],
+    "preserve_access_acl": true,
     "approved_php_diffs": [],
     "roots": {
       "theme-workshop": {
@@ -30,7 +31,7 @@
     "lifecycle": {},
     "grants": {
       "viewer": ["theme-workshop-read", "theme-workshop-diff", "plugin-example-read", "plugin-example-diff"],
-      "operator": ["theme-workshop-read", "theme-workshop-diff", "plugin-example-read", "plugin-example-diff"]
+      "operator": []
     }
   }
 }

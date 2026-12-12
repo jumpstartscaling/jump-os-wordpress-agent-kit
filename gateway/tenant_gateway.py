@@ -23,9 +23,9 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .mcp_gateway import Connector, Refused
+    from .mcp_gateway import Connector, Refused, unique_object
 else:
-    from mcp_gateway import Connector, Refused
+    from mcp_gateway import Connector, Refused, unique_object
 
 
 ROLE_ORDER = {"viewer": 0, "operator": 1}
@@ -95,8 +95,8 @@ class GatewayConfig:
     @classmethod
     def load(cls, path: Path) -> "GatewayConfig":
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            raw = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+        except (OSError, ValueError) as exc:
             raise PolicyError(f"cannot load policy: {exc}") from exc
 
         required = {"tenant_id", "host", "port", "audit_log", "token_hashes"}
@@ -117,7 +117,15 @@ class GatewayConfig:
             raise PolicyError("audit_log must be an absolute path")
 
         hashes: dict[str, tuple[str, ...]] = {}
+        if not isinstance(raw["token_hashes"], dict):
+            raise PolicyError("invalid role table")
+        profile = raw.get("mcp")
+        grants = profile.get("grants") if isinstance(profile, dict) else None
         for role, values in raw["token_hashes"].items():
+            if (role == "operator" and values == [] and isinstance(grants, dict)
+                    and grants.get("operator") == []):
+                hashes[role] = ()
+                continue
             if role not in ROLE_ORDER or not isinstance(values, list) or not values:
                 raise PolicyError("token_hashes must contain non-empty viewer/operator lists")
             if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value) for value in values):
