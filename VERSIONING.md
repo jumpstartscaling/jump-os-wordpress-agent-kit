@@ -23,6 +23,8 @@ The following are public contracts:
 4. A security fix may remove unsafe behavior immediately; the release notes must explain the impact.
 5. Never silently broaden a recipient token, WordPress role, or host wrapper while preserving an interface name.
 
+In 0.4.0-rc.2 the [managed bundle](docs/MANAGED-RELEASE.md) adds an offline release selector. Managed policies may disable the operator with empty token and grant lists. The ACL option adds a required metadata digest to staging edit and add calls. Live grants stay read-only.
+
 ## Current migrations
 
 | Legacy contract | Canonical contract | Support status |

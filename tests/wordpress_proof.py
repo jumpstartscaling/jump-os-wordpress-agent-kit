@@ -18,7 +18,7 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from mcp_fixture import Fixture, REPO, THEME, reviewed, rollback, sha
+from mcp_fixture import Fixture, REPO, THEME, fixture_acl, reviewed, rollback, sha
 
 PLUGIN = "plugin-example-activate"
 SITE_CONFIG = """<?php
@@ -60,14 +60,15 @@ def run(*command, cwd=None):
     return result.stdout.strip()
 
 
-def install(root, archives):
+def install(root, archives, bridge_zip=None):
     for name, dest in (("wordpress.zip", root), ("sqlite.zip", root / "wordpress/wp-content/plugins")):
         with zipfile.ZipFile(archives / name) as archive:
             archive.extractall(dest)
     f = Fixture(root)
     content = f.site / "wp-content"
     shutil.copy(content / "plugins/sqlite-database-integration/db.copy", content / "db.php")
-    shutil.copytree(REPO / "wordpress-plugin", content / "plugins", dirs_exist_ok=True)
+    if bridge_zip is None:
+        shutil.copytree(REPO / "wordpress-plugin", content / "plugins", dirs_exist_ok=True)
     shutil.copytree(REPO / "tests/fixtures/wp-content/themes/workshop", f.theme, dirs_exist_ok=True)
     (f.site / "wp-config.php").write_text(SITE_CONFIG)
     (f.plugin / "example.php").write_text("<?php\n/* Plugin Name: Fixture only */\n")
@@ -80,7 +81,10 @@ add_filter('pre_wp_mail', '__return_true');
     wp = [shutil.which("php"), str(archives / "wp-cli.phar"), "--path=" + str(f.site), "--no-color"]
     run(*wp, "core", "install", "--url=https://fixture.invalid", "--title=Workshop", "--admin_user=fixture",
         "--admin_password=" + secrets.token_urlsafe(32), "--admin_email=fixture@example.invalid", "--skip-email")
-    run(*wp, "plugin", "activate", "jump-os-wordpress-agent-bridge")
+    if bridge_zip:
+        run(*wp, "plugin", "install", str(bridge_zip), "--activate")
+    else:
+        run(*wp, "plugin", "activate", "jump-os-wordpress-agent-bridge")
     run(*wp, "theme", "activate", "workshop")
     print("WordPress", run(*wp, "core", "version"), "SQLite", run(*wp, "eval", "echo DB_ENGINE;"))
     f.mcp["lifecycle"] = {PLUGIN: {"target": "example/example.php", **{
@@ -110,7 +114,7 @@ def render(site, broken=False):
     return request.stdout
 
 
-async def prove(f, wp, evidence):
+async def prove(f, wp, evidence, acl=False):
     server, client = tls_pair(f.root)
     url = f"https://127.0.0.1:{f.policy['port']}/mcp"
     before = (f.theme / "front-page.php").read_text().replace("Book a service visit", "Request service")
@@ -118,6 +122,25 @@ async def prove(f, wp, evidence):
     after = before.replace("Request service", "Book a service visit")
     functions = (f.theme / "functions.php").read_text()
     failure = functions + "throw new RuntimeException( 'controlled fixture failure' );\n"
+    metadata = {}
+    if acl:
+        f.mcp["preserve_access_acl"] = True
+        for file in ("front-page.php", "functions.php"):
+            path = f.theme / file
+            access = fixture_acl(path, named_permissions=4)
+            metadata[file] = (access, path.stat())
+
+    def verify_metadata(file, restored=False):
+        if acl:
+            access, baseline = metadata[file]
+            path = f.theme / file
+            assert os.listxattr(path) == ["system.posix_acl_access"]
+            assert os.getxattr(path, "system.posix_acl_access") == access
+            st = path.stat()
+            assert (st.st_uid, st.st_gid, st.st_mode) == (baseline.st_uid, baseline.st_gid, baseline.st_mode)
+            if restored:
+                assert st.st_mtime_ns == baseline.st_mtime_ns
+            print("Exact POSIX ACL, owner, group and mode", file, "restored" if restored else "edited")
     initial = render(f.site)
     assert "Request service" in initial
     proof = {}
@@ -146,13 +169,17 @@ async def prove(f, wp, evidence):
 
             if phase == "preview":
                 for file, source in (("front-page.php", after), ("functions.php", failure)):
+                    original = await call(THEME + "read", file=file)
+                    assert original["content"] == (before if file == "front-page.php" else functions)
                     preview = await call(THEME + "diff", file=file, content=source)
+                    assert preview["before_sha256"] == original["sha256"]
                     # Simulate a private host review by approving only these two known PHP changes.
                     f.mcp["approved_php_diffs"].append(preview["approval_sha256"])
                     proof[file] = reviewed(preview, source)
                 print("Before", initial.strip())
             elif phase == "apply":
                 receipt = await call(THEME + "edit", **proof["front-page.php"])
+                verify_metadata("front-page.php")
                 actual = render(f.site)
                 assert actual == initial.replace("Request service", "Book a service visit")
                 assert (f.theme / "front-page.php").read_text() == after
@@ -167,6 +194,7 @@ async def prove(f, wp, evidence):
                     (evidence / "before.html").write_text(initial)
                     (evidence / "after.html").write_text(actual)
                 restored = await call(THEME + "restore", **rollback(receipt))
+                verify_metadata("front-page.php", restored=True)
                 assert restored["sha256"] == sha(before) and render(f.site) == initial
                 print("Exact theme source and rendered output restored")
                 # Snapshot a quiescent SQLite-backed site and run the real bridge command.
@@ -176,11 +204,13 @@ async def prove(f, wp, evidence):
                 assert restored["sha256"] == activation["before_sha256"]
                 print("Managed WP-CLI activation and offline filesystem + SQLite rollback verified")
                 bad = await call(THEME + "edit", **proof["functions.php"])
+                verify_metadata("functions.php")
                 render(f.site, broken=True)
                 print("Controlled functions.php failure reproduced")
             else:
                 render(f.site, broken=True)
                 restored = await call(THEME + "restore", **rollback(bad))
+                verify_metadata("functions.php", restored=True)
                 assert restored["sha256"] == sha(functions)
                 assert (f.theme / "functions.php").read_bytes() == functions.encode()
                 assert render(f.site) == initial
@@ -197,13 +227,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, help="local wordpress.zip, sqlite.zip and wp-cli.phar")
     parser.add_argument("--evidence", type=Path, help="new output directory for the synthetic render and patch")
+    parser.add_argument("--acl", action="store_true", help="apply and verify Linux access ACLs on both templates")
     args = parser.parse_args()
     if args.evidence:
         args.evidence.mkdir()
     with tempfile.TemporaryDirectory(prefix="jump-wp-proof-") as temp:
         f, wp = install(Path(temp), args.archives.resolve())
         try:
-            asyncio.run(prove(f, wp, args.evidence))
+            asyncio.run(prove(f, wp, args.evidence, args.acl))
         finally:
             f.close()
 

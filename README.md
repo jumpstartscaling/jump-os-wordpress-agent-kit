@@ -29,6 +29,8 @@ The project does not emulate host privileges in WordPress, guess provider APIs, 
 
 ## Install
 
+For a managed HTTPS connector, use the [single numbered release and promotion guide](docs/MANAGED-RELEASE.md). The bundle contains the installable WordPress plugin and the independent host gateway.
+
 1. Start with [Provider compatibility](docs/PROVIDER-COMPATIBILITY.md), the [compatibility registry](docs/COMPATIBILITY-REGISTRY.md), and [installation topologies](docs/WORDPRESS-INSTALLATION-TOPOLOGIES.md).
 2. For most ordinary sites, follow [WordPress Bridge installation](docs/INSTALL-WORDPRESS-BRIDGE.md).
 3. For an owned VPS/container, follow [Host Gateway installation](docs/INSTALL-HOST.md).

@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 LIMIT = 128 * 1024
+ACCESS_ACL = "system.posix_acl_access"
+DEFAULT_ACL = "system.posix_acl_default"
 HEX = re.compile(r"[0-9a-f]{64}")
 ROOT = re.compile(r"(theme|plugin)-([a-z0-9][a-z0-9-]{0,39})")
 VERBS = {"read", "diff", "edit", "add", "restore"}
@@ -101,46 +103,128 @@ def read_regular(parent, name, limit, absent=False, *, allow_access_acl=False):
         if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_mode & 0o7000
                 or identity(fd)[2] != identity(parent)[2]):
             raise Refused("unsafe_file")
-        # The kernel checked the ACL at open. Keep previews and every path
-        # that could replace a file or consume a snapshot strict.
+        # The kernel checked access at open. Snapshot files always use the strict default.
         attrs = os.listxattr(fd)
-        if attrs and not (allow_access_acl and attrs == ["system.posix_acl_access"]):
+        if attrs and not (allow_access_acl and attrs == [ACCESS_ACL]):
             raise Refused("unsafe_file")
+        metadata = {"access_acl": os.getxattr(fd, ACCESS_ACL).hex()} if attrs else {}
         data = stream.read(limit + 1)
         if len(data) > limit or b"\0" in data:
             raise Refused("unsupported_file")
-        return {"content": data.decode("utf-8"), "sha256": digest(data),
+        return {**metadata, "content": data.decode("utf-8"), "sha256": digest(data),
                 "mode": stat.S_IMODE(st.st_mode), "uid": st.st_uid, "gid": st.st_gid, "mtime_ns": st.st_mtime_ns}
 
 
-def persist(parent, name, data, mode=0o600, owner=None, replace=False, guard=None, mtime_ns=None):
+def default_acl(parent):
+    attrs = os.listxattr(parent)
+    if set(attrs) - {ACCESS_ACL, DEFAULT_ACL}:
+        raise Refused("unsupported_file_metadata")
+    return os.getxattr(parent, DEFAULT_ACL).hex() if DEFAULT_ACL in attrs else None
+
+
+def inherited_metadata(parent, expected_default, owner):
+    # Only an approved add reaches here. Let Linux apply the parent's default
+    # to an unnamed, empty inode. Never try to calculate or grant permissions.
+    if not hasattr(os, "O_TMPFILE"):
+        raise Refused("unsupported_file_metadata")
+    fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o644, dir_fd=parent)
+    try:
+        st = os.fstat(fd)
+        mode = stat.S_IMODE(st.st_mode)
+        if (os.listxattr(fd) != [ACCESS_ACL] or default_acl(parent) != expected_default
+                or (st.st_uid, st.st_gid) != owner or mode & ~0o644 or not mode & 0o400):
+            raise Refused("unsupported_file_metadata")
+        return {"mode": mode, "access_acl": os.getxattr(fd, ACCESS_ACL).hex()}
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def private_workspace(parent):
+    """Restrict traversal even when the payload ACL permits other readers."""
+    name = ".jump-" + secrets.token_hex(16)
+    os.mkdir(name, 0o700, dir_fd=parent)
+    try:
+        work = os.open(name, DIRECTORY, dir_fd=parent)
+        try:
+            st = os.fstat(work)
+            if (st.st_uid != os.geteuid() or st.st_mode & 0o077 or identity(work)[2] != identity(parent)[2]
+                    or not os.path.samestat(st, os.stat(name, dir_fd=parent, follow_symlinks=False))):
+                raise Refused("unsafe_workspace")
+            # A directory default ACL can remove owner execute. Restore it only
+            # on this new, private directory and retain inherited setgid.
+            if st.st_mode & 0o700 != 0o700:
+                os.fchmod(work, 0o700 | (st.st_mode & stat.S_ISGID))
+            if os.fstat(work).st_mode & 0o777 != 0o700:
+                raise Refused("unsafe_workspace")
+            yield work
+        finally:
+            os.close(work)
+    finally:
+        os.rmdir(name, dir_fd=parent)
+
+
+def persist(parent, name, data, mode=0o600, owner=None, replace=False, guard=None, mtime_ns=None,
+            access_acl=None):
     """Write out of view, fsync, then publish. link() refuses to clobber an addition."""
-    temporary = ".jump-" + secrets.token_hex(16)
-    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    with private_workspace(parent) as work:
+        publish(work, parent, name, data, mode, owner, replace, guard, mtime_ns, access_acl)
+    os.fsync(parent)
+
+
+def publish(work, parent, name, data, mode, owner, replace, guard, mtime_ns, access_acl):
+    temporary = "payload"
+    inherited = access_acl is not None and not replace
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+                 0o644 if inherited else 0o600, dir_fd=work)
     try:
         with os.fdopen(fd, "wb") as out:
+            if inherited and (os.listxattr(fd) != [ACCESS_ACL] or os.getxattr(fd, ACCESS_ACL).hex() != access_acl):
+                raise Refused("unsupported_file_metadata")
             out.write(data)
             out.flush()
-            if owner:
+            if owner and not inherited:
                 os.fchown(fd, *owner)
-            os.fchmod(fd, mode)
+            attrs = os.listxattr(fd)
+            if access_acl is not None:
+                if not owner or attrs not in ([], [ACCESS_ACL]):
+                    raise Refused("unsupported_file_metadata")
+                # Linux sets the mode from the ACL. chmod here could change the mask
+                # or expose the file through an unrelated inherited ACL.
+                if replace:
+                    os.setxattr(fd, ACCESS_ACL, bytes.fromhex(access_acl))
+            else:
+                if attrs:
+                    raise Refused("unsupported_file_metadata")
+                os.fchmod(fd, mode)
             if mtime_ns is not None:
                 os.utime(fd, ns=(os.fstat(fd).st_atime_ns, mtime_ns))
-            if os.listxattr(fd):
-                raise Refused("unsupported_file_metadata")
             os.fsync(fd)
-        if guard:
-            guard()
-        if replace:
-            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
-        else:
-            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            if guard:
+                guard()
+            # A restored access ACL may include a named writer. Check both the
+            # opened inode and its directory entry immediately before publication.
+            if (os.listxattr(fd) != ([ACCESS_ACL] if access_acl is not None else [])
+                    or (access_acl is not None and os.getxattr(fd, ACCESS_ACL).hex() != access_acl)):
+                raise Refused("unsupported_file_metadata")
+            st = os.fstat(fd)
+            if (stat.S_IMODE(st.st_mode) != mode or (owner and (st.st_uid, st.st_gid) != owner)
+                    or (mtime_ns is not None and st.st_mtime_ns != mtime_ns)):
+                raise Refused("unsupported_file_metadata")
+            named = os.stat(temporary, dir_fd=work, follow_symlinks=False)
+            if (st.st_nlink != 1 or not os.path.samestat(st, named) or st.st_ctime_ns != named.st_ctime_ns
+                    or os.pread(fd, len(data) + 1, 0) != data):
+                raise Refused("file_changed")
+            if replace:
+                os.replace(temporary, name, src_dir_fd=work, dst_dir_fd=parent)
+            else:
+                os.link(temporary, name, src_dir_fd=work, dst_dir_fd=parent, follow_symlinks=False)
     finally:
         try:
-            os.unlink(temporary, dir_fd=parent)
+            os.unlink(temporary, dir_fd=work)
         except FileNotFoundError:
             pass
-    os.fsync(parent)
+    os.fsync(work)
 
 
 def patch(label, before, after):
@@ -206,13 +290,14 @@ class Store:
 
 
 class Root:
-    def __init__(self, store, name, files):
+    def __init__(self, store, name, files, *, preserve_access_acl=False):
         match = ROOT.fullmatch(name)
         if not match or match[2] == "jump-os-wordpress-agent-bridge" or not isinstance(files, dict):
             raise ValueError("invalid managed root")
         self.kind, self.slug = match.groups()
         self.prefix = ("wp-content", self.kind + "s", self.slug)
         self.store, self.name, self.files = store, name, files
+        self.preserve_access_acl = preserve_access_acl
         self.root_id = None
         for file, actions in files.items():
             if (not safe_file(file) or not isinstance(actions, list) or not actions or set(actions) - VERBS
@@ -240,19 +325,22 @@ class Root:
 
     def check(self, site, parent, file, before):
         with self.parent(site, file) as fresh:
-            actual = read_regular(fresh, Path(file).name, LIMIT, True)
+            actual = read_regular(fresh, Path(file).name, LIMIT, True, allow_access_acl=self.preserve_access_acl)
             if actual and before and "mtime_ns" not in before:
                 actual.pop("mtime_ns")
             if identity(fresh) != identity(parent) or actual != before:
                 raise Refused("file_changed")
 
     def call(self, site, vault, action, args, approved_php):
+        if self.store.scope["environment"] != "staging" and action not in {"read", "diff"}:
+            raise Refused("read_only_site")
         file = args["file"]
         if not safe_file(file) or action not in self.files.get(file, []):
             raise Refused("file_not_granted")
         with self.parent(site, file) as parent:
             name = Path(file).name
-            before = read_regular(parent, name, LIMIT, True, allow_access_acl=(action == "read"))
+            before = read_regular(parent, name, LIMIT, True,
+                                  allow_access_acl=(action == "read" or self.preserve_access_acl))
             if action == "read":
                 if before is None:
                     raise Refused("missing_file")
@@ -271,29 +359,50 @@ class Root:
             diff = patch(label, before, content)
             receipt = {"file": file, "before_sha256": before["sha256"] if before else "missing",
                        "after_sha256": digest(data), "diff": diff, "diff_sha256": digest(diff.encode())}
+            inherited = None
+            if before:
+                metadata = {k: before[k] for k in ("uid", "gid", "mode", "access_acl") if k in before}
+            else:
+                st = os.fstat(parent)
+                metadata = {"mode": 0o644, "uid": os.geteuid(),
+                            "gid": st.st_gid if st.st_mode & stat.S_ISGID else os.getegid()}
+                if self.preserve_access_acl:
+                    inherited = default_acl(parent)
+            if self.preserve_access_acl:
+                receipt["metadata_sha256"] = digest(encoded({**metadata, "default_acl": inherited}))
             if file.endswith(".php"):
                 # Bind approval to the full pre/post images, including lines outside the hunks.
                 receipt["approval_sha256"] = digest(encoded({
                     "scope": self.store.scope, "path": label,
                     "before": receipt["before_sha256"], "after": receipt["after_sha256"],
                     "patch": receipt["diff_sha256"],
+                    **({"metadata": receipt["metadata_sha256"]} if self.preserve_access_acl else {}),
                 }))
             if action == "diff":
                 return receipt
             if ((action == "edit") != bool(before) or args["before_sha256"] != receipt["before_sha256"]
-                    or args["diff_sha256"] != receipt["diff_sha256"]):
+                    or args["diff_sha256"] != receipt["diff_sha256"]
+                    or (self.preserve_access_acl and args["metadata_sha256"] != receipt["metadata_sha256"])):
                 raise Refused("preview_mismatch")
             if file.endswith(".php") and receipt["approval_sha256"] not in approved_php:
                 raise Refused("php_diff_not_approved")
-            metadata = {k: before[k] for k in ("uid", "gid", "mode")} if before else {
-                "mode": 0o644, "uid": os.geteuid(), "gid": os.fstat(parent).st_gid
-                if os.fstat(parent).st_mode & stat.S_ISGID else os.getegid()}
+            if inherited is not None:
+                metadata.update(inherited_metadata(parent, inherited, (metadata["uid"], metadata["gid"])))
+            elif "access_acl" not in metadata and DEFAULT_ACL in os.listxattr(parent):
+                # Refuse known incompatible inheritance before creating a receipt.
+                raise Refused("unsupported_file_metadata")
+
+            def guard():
+                self.check(site, parent, file, before)
+                if self.preserve_access_acl and before is None and default_acl(parent) != inherited:
+                    raise Refused("file_changed")
+
             after = {**metadata, "sha256": receipt["after_sha256"]}
             key = self.store.save(vault, {"root": self.name, "file": file, "before": before,
                                           "after": after, "parent": identity(parent)[:2]})
             try:
                 persist(parent, name, data, metadata["mode"], (metadata["uid"], metadata["gid"]),
-                        bool(before), lambda: self.check(site, parent, file, before))
+                        bool(before), guard, None, metadata.get("access_acl"))
                 self.check(site, parent, file, {**after, "content": content})
             except (Refused, OSError, UnicodeError) as exc:
                 raise Refused("verify_change_before_retry", snapshot_id=key, after_sha256=after["sha256"]) from exc
@@ -314,7 +423,7 @@ class Root:
         else:
             persist(parent, Path(file).name, before["content"].encode(), before["mode"],
                     (before["uid"], before["gid"]), True,
-                    lambda: self.check(site, parent, file, current), before["mtime_ns"])
+                    lambda: self.check(site, parent, file, current), before["mtime_ns"], before.get("access_acl"))
         os.fsync(parent)
         self.check(site, parent, file, before)
         self.store.consume(vault, key)

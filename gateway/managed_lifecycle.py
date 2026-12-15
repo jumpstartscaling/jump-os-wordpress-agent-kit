@@ -18,6 +18,8 @@ class Lifecycle:
     """A provider-specific backup adapter is mandatory, never inferred from WP."""
 
     def __init__(self, root, action, spec, timeout):
+        if root.store.scope["environment"] != "staging":
+            raise ValueError("lifecycle requires staging")
         if action not in {"activate", "deactivate", "update"}:
             raise ValueError("unknown lifecycle action")
         self.root = root
@@ -38,7 +40,7 @@ class Lifecycle:
             if not ROOT.fullmatch("theme-" + fallback) or fallback == target:
                 raise ValueError("invalid fallback theme")
             self.bridge["fallback"] = fallback
-        self.host = {**self.bridge, "site_url": scope["site_url"], "environment": "staging"}
+        self.host = {**self.bridge, "site_url": scope["site_url"], "environment": scope["environment"]}
         self.commands = {}
         for phase in ("snapshot", "apply", "state", "restore"):
             # Each wrapper is a separate, fixed, root-owned executable. No shell or argv from RPC.

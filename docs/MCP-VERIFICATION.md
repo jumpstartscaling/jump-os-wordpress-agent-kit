@@ -1,6 +1,6 @@
 # Reproducing the managed connector checks
 
-Run from a clean checkout on Linux. Use Python 3.11+, Git, OpenSSL, Caddy, unzip, PHP CLI with Phar and PDO SQLite, and a private temporary directory. The gateway itself uses only the Python standard library. The optional HTTPS proof uses the official MCP Python client.
+Run from a clean checkout on Linux. Use Python 3.11+, Git, OpenSSL, Caddy, unzip, PHP CLI with Phar and PDO SQLite, and a private temporary directory on a filesystem with Linux POSIX ACLs and O_TMPFILE support. The gateway itself uses only the Python standard library. The optional HTTPS proof uses the official MCP Python client.
 
 ## Fast regression suite
 
@@ -32,7 +32,7 @@ CHECKSUMS
 python3 -m venv "$work/sdk"
 "$work/sdk/bin/python" -m pip install 'mcp==1.30.0'
 "$work/sdk/bin/python" tests/caddy_proof.py
-"$work/sdk/bin/python" tests/wordpress_proof.py "$work" --evidence "$work/evidence"
+"$work/sdk/bin/python" tests/wordpress_proof.py "$work" --acl --evidence "$work/evidence"
 php tests/fixtures/wp_updates.php "$work/wordpress.zip" "$work/sqlite.zip" "$work/wp-cli.phar"
 cmp "$work/evidence/before.html" "$work/evidence/restored.html"
 cmp "$work/evidence/front-page.php" tests/fixtures/wp-content/themes/workshop/front-page.php
@@ -44,6 +44,7 @@ sha256sum "$work/evidence/"*
 | Caddy | The repository snippet exposes the exact HTTPS path on loopback. Anonymous requests receive 401, an unexpected origin receives 403, and the viewer discovers only three tools. |
 | SDK | A temporary trusted loopback certificate exercises initialize, initialized, list and calls with protocol 2025-11-25. The operator fixture exposes 13 tools. |
 | Render | A fresh WordPress 7.2 installation with SQLite Integration 3.2.1 boots via a simulated homepage request. The theme’s PHP template changes “Request service” to “Book a service visit”. Only that text changes in HTML. |
+| Access ACLs | The `--acl` fixture verifies exact POSIX ACL bytes, owner, group and mode after edits to both PHP files, plus original modification times after restore. Omit the flag to exercise the default policy. |
 | Exact diff | The [single-file commit](https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/commit/d0e0450c78b4aec5af0955416bd86df5a14b0a79) contains the edited fixture. The gateway patch passes reverse `git apply --check` at the WordPress root. Its SHA-256 is `6898ebe271a23f3f990c4b91de25625052cf2d247a3d46feb467e2783e309670`. |
 | Lifecycle | The host harness substitutes four local commands for private sudo wrappers. WP-CLI 3.0.1 runs the bridge against WordPress. A quiescent fixture backup and offline SQLite rollback restore the measured site hash after plugin activation. |
 | Recovery | The fixture adds a controlled exception to `functions.php`, observes WordPress fail, recreates the gateway and client, confirms WordPress still fails, restores through MCP, and checks the original source and rendered HTML. |
