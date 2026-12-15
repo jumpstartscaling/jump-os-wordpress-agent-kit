@@ -1,0 +1,12 @@
+# Inside a dedicated HTTPS site block, ahead of any WordPress/PHP fallback.
+# Only expose the exact path. Match the port to this installation's private policy.
+handle /mcp {
+    request_body {
+        max_size 1048576
+    }
+    header {
+        -Server
+        Cache-Control "no-store"
+    }
+    reverse_proxy 127.0.0.1:8790
+}

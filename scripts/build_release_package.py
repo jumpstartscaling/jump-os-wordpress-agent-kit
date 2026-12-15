@@ -14,6 +14,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 PLUGIN = ROOT / "wordpress-plugin" / "jump-os-wordpress-agent-bridge"
+HOST_FILES = tuple(ROOT / name for name in (
+    "VERSION", "LICENSE", "gateway/tenant_gateway.py", "gateway/mcp_gateway.py",
+    "gateway/managed_files.py", "gateway/managed_lifecycle.py",
+    "examples/managed-staging.template.json", "examples/managed-live.template.json",
+    "deploy/caddy/managed-mcp.caddyfile.example", "deploy/systemd/jump-tenant-gateway.service",
+    "docs/MANAGED-MCP.md", "docs/MCP-VERIFICATION.md", "docs/INSTALL-HOST.md",
+))
 WORKSPACE_FILES = (
     ROOT / "client" / "tenantctl.py",
     ROOT / "templates" / "recipient-pack" / "AGENTS.md",
@@ -64,7 +71,9 @@ def main() -> int:
     workspace_zip = args.output / f"jump-os-agent-workspace-template-{args.version}.zip"
     write_zip(plugin_zip, (PLUGIN,), PLUGIN.parent)
     write_zip(workspace_zip, WORKSPACE_FILES + WORKSPACE_DIRS, ROOT)
-    artifacts = [plugin_zip, workspace_zip]
+    host_zip = args.output / f"jump-os-host-mcp-{args.version}.zip"
+    write_zip(host_zip, HOST_FILES, ROOT)
+    artifacts = [plugin_zip, workspace_zip, host_zip]
     manifest = {
         "schema_version": 1,
         "project": "jump-os-wordpress-agent-kit",

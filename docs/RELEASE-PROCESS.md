@@ -18,7 +18,9 @@ Build the public artifacts with:
 python3 scripts/build_release_package.py --version X.Y.Z --output /safe/new/release-directory
 ```
 
-Upload both ZIPs, `release-manifest.json`, and `SHA256SUMS.txt`. The script refuses an existing output directory and refuses to package a `.env` or a path under `private`.
+Upload the bridge, agent workspace and managed host ZIPs, `release-manifest.json`, and `SHA256SUMS.txt`. The script refuses an existing output directory and refuses to package a `.env` or a path under `private`.
+
+For an installation across two environments build [one managed release](MANAGED-RELEASE.md) from a full reviewed commit with `python3 scripts/build_managed_release.py --commit "$COMMIT" --output "$NEW_DIRECTORY"`. Use that identical archive on both installations. The standalone distribution assets above remain available separately.
 
 ## Release artifact rule
 

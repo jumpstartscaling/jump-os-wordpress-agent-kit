@@ -1,0 +1,37 @@
+{
+  "tenant_id": "sample-staging",
+  "host": "127.0.0.1",
+  "port": 8790,
+  "audit_log": "/var/log/jump-tenant-gateway/staging.jsonl",
+  "action_timeout_seconds": 300,
+  "token_hashes": {
+    "viewer": ["replace-with-unique-staging-viewer-sha256"],
+    "operator": []
+  },
+  "mcp": {
+    "environment": "staging",
+    "site_url": "https://staging.example.invalid/",
+    "installation": "<canonical-installation-directory>",
+    "installation_id": "<decimal-device>:<inode>",
+    "snapshots": "<private-directory-outside-web-root>",
+    "origins": [],
+    "preserve_access_acl": true,
+    "approved_php_diffs": [],
+    "roots": {
+      "theme-workshop": {
+        "front-page.php": ["read", "diff", "edit", "restore"],
+        "page-contact.php": ["read", "diff", "edit", "restore"],
+        "functions.php": ["read", "diff", "edit", "restore"],
+        "parts/notice.css": ["diff", "add", "restore"]
+      },
+      "plugin-example": {
+        "main.js": ["read", "diff", "edit", "restore"]
+      }
+    },
+    "lifecycle": {},
+    "grants": {
+      "viewer": ["theme-workshop-read", "theme-workshop-diff", "plugin-example-read", "plugin-example-diff"],
+      "operator": []
+    }
+  }
+}

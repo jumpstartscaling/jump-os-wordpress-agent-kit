@@ -13,6 +13,7 @@ This is not a Jump OS-only product. It is a free, open-source kit designed for o
 | Any normal WordPress site with an Editor account and application passwords | **Native WordPress REST** | Content, pages, media, and Elementor editing through the site's own role system. |
 | Shared hosting or managed WordPress that permits a custom plugin | **WordPress Bridge** | Token-scoped status and activation of explicitly allowed installed plugins; no server access required. |
 | VPS, Docker, or a host where the owner can install a local service | **Host Gateway** | Fixed, audited maintenance operations such as verified-backup plugin update. |
+| A host operator can isolate a single WordPress installation and expose HTTPS | **[Managed MCP](docs/MANAGED-MCP.md)** | Streamable HTTP for custom MCP clients, allowlisted theme/plugin source changes and host-only recovery in staging. |
 | Provider forbids custom plugins or server access | **Native REST or provider dashboard** | Content work only; maintenance stays with the owner/provider. |
 
 The project does not emulate host privileges in WordPress, guess provider APIs, or supply a universal “update any plugin” endpoint. That would make a dangerous promise. [Provider compatibility](docs/PROVIDER-COMPATIBILITY.md) states the supported path for each hosting model.
@@ -28,6 +29,8 @@ The project does not emulate host privileges in WordPress, guess provider APIs, 
 
 ## Install
 
+For a managed HTTPS connector, use the [single numbered release and promotion guide](docs/MANAGED-RELEASE.md). The bundle contains the installable WordPress plugin and the independent host gateway.
+
 1. Start with [Provider compatibility](docs/PROVIDER-COMPATIBILITY.md), the [compatibility registry](docs/COMPATIBILITY-REGISTRY.md), and [installation topologies](docs/WORDPRESS-INSTALLATION-TOPOLOGIES.md).
 2. For most ordinary sites, follow [WordPress Bridge installation](docs/INSTALL-WORDPRESS-BRIDGE.md).
 3. For an owned VPS/container, follow [Host Gateway installation](docs/INSTALL-HOST.md).
@@ -42,7 +45,7 @@ python3 scripts/build_wordpress_bridge_zip.py --output private/jump-os-wordpress
 
 ## API contract
 
-Both the Host Gateway and WordPress Bridge use a small capability model:
+The standalone Host Gateway and WordPress Bridge share a small capability model. Managed mode uses a separate [MCP tool contract](docs/MANAGED-MCP.md) and disables direct REST mutations.
 
 ```text
 GET  status
@@ -57,6 +60,8 @@ python3 tenantctl.py capabilities
 python3 tenantctl.py status
 python3 tenantctl.py run plugin-elementor-activate
 ```
+
+For managed mode, use MCP `tools/list` and check `site-info` first. See [verification scope](docs/MCP-VERIFICATION.md).
 
 The capability list is authoritative. If it is not listed, the agent must stop and ask the site owner.
 

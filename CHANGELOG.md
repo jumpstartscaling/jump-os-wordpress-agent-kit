@@ -2,6 +2,20 @@
 
 All notable changes are recorded here. This project uses Semantic Versioning; see [VERSIONING.md](VERSIONING.md).
 
+## 0.4.0-rc.2 — candidate
+
+- Package the standalone gateway and the installable WordPress bridge as one deterministic managed release. Pin code, site identity and each local policy independently.
+- Add local inventory, dependency checks, staged acceptance receipts and reversible release selection. The managed operator can be fully disabled.
+- Support explicit ACL-aware live previews under read-only roots. Only staging can replace files, preserve POSIX ACLs, or use verified provider lifecycle wrappers. Reject dormant live PHP approvals and lifecycle bindings.
+- Reject duplicate JSON policy keys so preflight and runtime cannot disagree over site identity.
+
+## 0.4.0-rc.1 — unreleased
+
+- Add opt-in Streamable HTTP MCP with bearer-bound sessions, role-filtered discovery, a Caddy route and separate staging and live profiles.
+- Add exact-file previews, approved PHP changes, snapshots and WordPress-independent recovery. Live is read-only.
+- Add managed bridge lifecycle operations behind fixed host backup, state and restoration wrappers. Standalone activation remains available outside managed mode.
+- Include a separate managed host ZIP and reproducible local HTTPS and WordPress fixtures. Provider and account validation remain outstanding.
+
 ## 0.3.3 - 2026-10-22
 
 - Add a page-builder, plugin, and theme operating guide for humans and tenant-scoped agents.

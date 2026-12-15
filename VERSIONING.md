@@ -13,6 +13,7 @@ The following are public contracts:
 - Host Gateway `/v1/status`, `/v1/capabilities`, and named-operation semantics;
 - WordPress Bridge REST namespace and authorization behavior;
 - no arbitrary command, plugin path, or request argument acceptance.
+- as of 0.4.0-rc.1, the opt-in [managed MCP contract](docs/MANAGED-MCP.md), exact file enums, lifecycle receipts and read-only live mode. The new host ZIP is an additive release asset.
 
 ## Compatibility rules
 
@@ -21,6 +22,8 @@ The following are public contracts:
 3. Document the old form, replacement, removal target, migration steps, and rollback path in `docs/UPGRADING.md`.
 4. A security fix may remove unsafe behavior immediately; the release notes must explain the impact.
 5. Never silently broaden a recipient token, WordPress role, or host wrapper while preserving an interface name.
+
+In 0.4.0-rc.2 the [managed bundle](docs/MANAGED-RELEASE.md) adds an offline release selector. Managed policies may disable the operator with empty token and grant lists. The ACL option adds a required metadata digest to staging edit and add calls. Live grants stay read-only.
 
 ## Current migrations
 
