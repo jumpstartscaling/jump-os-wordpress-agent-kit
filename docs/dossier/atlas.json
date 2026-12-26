@@ -200,5 +200,55 @@
       ]
     }
   ],
-  "lineage": []
+  "lineage": [],
+  "source_review": {
+    "repository_id": 1429844096,
+    "repository": "jumpstartscaling/jump-os-wordpress-agent-kit",
+    "revision": "da2778f832f13301d2f9346166b56a1be1f6b485",
+    "tree": "01daedc04a0af423d44e9b5ed252d54720673833",
+    "source": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/tree/da2778f832f13301d2f9346166b56a1be1f6b485",
+    "tracked_paths": 77,
+    "operations": [
+      {
+        "operation": "Reject duplicate JSON keys",
+        "source": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/blob/da2778f832f13301d2f9346166b56a1be1f6b485/gateway/mcp_gateway.py#L51-L51",
+        "folder": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/tree/da2778f832f13301d2f9346166b56a1be1f6b485/gateway",
+        "line": 51
+      }
+    ],
+    "skills": [
+      "Repository identification",
+      "Git tree reconciliation",
+      "Dossier verification",
+      "Exact-line source review",
+      "Harris evidence tracing"
+    ],
+    "tools": [
+      "Git",
+      "GitHub",
+      "Python 3",
+      "nl",
+      "sed"
+    ],
+    "commands": [
+      {
+        "purpose": "Confirm the reviewed tree",
+        "command": "git rev-parse da2778f832f13301d2f9346166b56a1be1f6b485^{tree}"
+      },
+      {
+        "purpose": "Count tracked entries",
+        "command": "git ls-tree -r -z --name-only da2778f832f13301d2f9346166b56a1be1f6b485 | python3 -c \"import sys; print(sys.stdin.buffer.read().count(bytes([0])))\""
+      },
+      {
+        "purpose": "Read reject duplicate json keys",
+        "command": "git show da2778f832f13301d2f9346166b56a1be1f6b485:gateway/mcp_gateway.py | nl -ba | sed -n '49,53p'"
+      },
+      {
+        "purpose": "Check the dossier JSON",
+        "command": "python3 -m json.tool docs/dossier/atlas.json >/dev/null && python3 -m json.tool docs/dossier/coverage.json >/dev/null"
+      }
+    ],
+    "usage": "source review",
+    "deployment_verified": false
+  }
 }
