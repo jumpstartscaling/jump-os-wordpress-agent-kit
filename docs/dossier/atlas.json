@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "repository": "jumpstartscaling/jump-os-wordpress-agent-kit",
+  "repository_id": 1429844096,
+  "revision": "da2778f832f13301d2f9346166b56a1be1f6b485",
+  "scope": "Pinned repository source and inventory",
+  "owner": null,
+  "authority_state": "none",
+  "deployment_verified": false,
+  "atlas": [
+    {
+      "id": "op.1",
+      "kind": "operation",
+      "name": "Reject duplicate JSON keys",
+      "evidence": [
+        "e.1.code",
+        "e.1.machine",
+        "e.1.human"
+      ]
+    },
+    {
+      "id": "cfg",
+      "kind": "subsystem",
+      "name": "Project and build definitions",
+      "purpose": "The ledger classifies 3 paths under project and build definitions at this revision.",
+      "owner": "Pending review",
+      "entry": "coverage.json",
+      "callers": "Caller identity unverified",
+      "dependencies": "Git tree metadata only",
+      "outputs": "Path inventory",
+      "trace": [
+        "e.tree",
+        "e.commit",
+        "e.inventory"
+      ],
+      "path_count": 3
+    },
+    {
+      "id": "doc",
+      "kind": "subsystem",
+      "name": "Documentation",
+      "purpose": "The ledger classifies 33 paths under documentation at this revision.",
+      "owner": "Pending review",
+      "entry": "coverage.json",
+      "callers": "Caller identity unverified",
+      "dependencies": "Git tree metadata only",
+      "outputs": "Path inventory",
+      "trace": [
+        "e.tree",
+        "e.commit",
+        "e.inventory"
+      ],
+      "path_count": 33
+    },
+    {
+      "id": "other",
+      "kind": "subsystem",
+      "name": "Other tracked objects",
+      "purpose": "The ledger classifies 4 paths under other tracked objects at this revision.",
+      "owner": "Pending review",
+      "entry": "coverage.json",
+      "callers": "Caller identity unverified",
+      "dependencies": "Git tree metadata only",
+      "outputs": "Path inventory",
+      "trace": [
+        "e.tree",
+        "e.commit",
+        "e.inventory"
+      ],
+      "path_count": 4
+    },
+    {
+      "id": "src",
+      "kind": "subsystem",
+      "name": "Implementation files",
+      "purpose": "The ledger classifies 11 paths under implementation files at this revision.",
+      "owner": "Pending review",
+      "entry": "coverage.json",
+      "callers": "Caller identity unverified",
+      "dependencies": "Git tree metadata only",
+      "outputs": "Path inventory",
+      "trace": [
+        "e.tree",
+        "e.commit",
+        "e.inventory"
+      ],
+      "path_count": 11
+    },
+    {
+      "id": "test",
+      "kind": "subsystem",
+      "name": "Checks and examples",
+      "purpose": "The ledger classifies 25 paths under checks and examples at this revision.",
+      "owner": "Pending review",
+      "entry": "coverage.json",
+      "callers": "Caller identity unverified",
+      "dependencies": "Git tree metadata only",
+      "outputs": "Path inventory",
+      "trace": [
+        "e.tree",
+        "e.commit",
+        "e.inventory"
+      ],
+      "path_count": 25
+    },
+    {
+      "id": "trace1",
+      "kind": "subsystem",
+      "name": "gateway/mcp_gateway.py",
+      "purpose": "Detect repeated keys when converting JSON object pairs to a dictionary.",
+      "owner": "Pending review",
+      "entry": "gateway/mcp_gateway.py",
+      "callers": "Caller identity unverified",
+      "dependencies": "Pinned source evidence",
+      "outputs": "See operation records",
+      "trace": [
+        "e.1.code",
+        "e.1.machine",
+        "e.1.human"
+      ],
+      "path_count": 1
+    }
+  ],
+  "evidence": [
+    {
+      "id": "e.tree",
+      "kind": "offline_proof",
+      "url": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/tree/da2778f832f13301d2f9346166b56a1be1f6b485",
+      "claim": "The checked tree contains 77 tracked paths."
+    },
+    {
+      "id": "e.commit",
+      "kind": "offline_proof",
+      "url": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/commit/da2778f832f13301d2f9346166b56a1be1f6b485",
+      "claim": "The pinned commit names tree 01daedc04a0af423d44e9b5ed252d54720673833."
+    },
+    {
+      "id": "e.inventory",
+      "kind": "offline_proof",
+      "url": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/tree/da2778f832f13301d2f9346166b56a1be1f6b485",
+      "claim": "The coverage ledger groups all 77 tracked paths by subsystem at this revision."
+    },
+    {
+      "id": "e.1.code",
+      "kind": "source",
+      "repository": "jumpstartscaling/jump-os-wordpress-agent-kit",
+      "revision": "da2778f832f13301d2f9346166b56a1be1f6b485",
+      "path": "gateway/mcp_gateway.py",
+      "start_line": 51,
+      "end_line": 51,
+      "anchor": "raise ValueError(\"duplicate key\")",
+      "url": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/blob/da2778f832f13301d2f9346166b56a1be1f6b485/gateway/mcp_gateway.py#L51-L51"
+    },
+    {
+      "id": "e.1.machine",
+      "kind": "offline_proof",
+      "url": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/blob/da2778f832f13301d2f9346166b56a1be1f6b485/gateway/mcp_gateway.py#L49",
+      "claim": "A difference between the dictionary size and input pair count raises ValueError with duplicate key.",
+      "basis": "Pinned source or its documentation"
+    },
+    {
+      "id": "e.1.human",
+      "kind": "offline_proof",
+      "url": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/blob/da2778f832f13301d2f9346166b56a1be1f6b485/gateway/mcp_gateway.py#L50",
+      "claim": "Detect repeated keys when converting JSON object pairs to a dictionary.",
+      "basis": "Pinned source or its documentation"
+    }
+  ],
+  "relations": [
+    {
+      "id": "link.1",
+      "from": "trace1",
+      "to": "op.1",
+      "predicate": "CONTAINS",
+      "claim": "Reject duplicate JSON keys",
+      "scope": "jumpstartscaling/jump-os-wordpress-agent-kit@da2778f832f13301d2f9346166b56a1be1f6b485",
+      "limitation": "Pinned source only. Runtime unverified.",
+      "evidence": [
+        "e.1.code",
+        "e.1.machine",
+        "e.1.human"
+      ],
+      "truth_class": "declared",
+      "authority_state": "none",
+      "harris_anchor_lane": "code-harris",
+      "source_revision": "da2778f832f13301d2f9346166b56a1be1f6b485"
+    }
+  ],
+  "findings": [],
+  "boundaries": [
+    {
+      "source": "trace1",
+      "target": "Owner runtime or consuming service",
+      "contract": "A difference between the dictionary size and input pair count raises ValueError with duplicate key.",
+      "gap": "The source establishes a candidate operation. Its running consumer and revision have not been verified.",
+      "evidence": [
+        "e.1.code",
+        "e.1.machine",
+        "e.1.human"
+      ]
+    }
+  ],
+  "lineage": [],
+  "source_review": {
+    "repository_id": 1429844096,
+    "repository": "jumpstartscaling/jump-os-wordpress-agent-kit",
+    "revision": "da2778f832f13301d2f9346166b56a1be1f6b485",
+    "tree": "01daedc04a0af423d44e9b5ed252d54720673833",
+    "source": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/tree/da2778f832f13301d2f9346166b56a1be1f6b485",
+    "tracked_paths": 77,
+    "operations": [
+      {
+        "operation": "Reject duplicate JSON keys",
+        "source": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/blob/da2778f832f13301d2f9346166b56a1be1f6b485/gateway/mcp_gateway.py#L51-L51",
+        "folder": "https://github.com/jumpstartscaling/jump-os-wordpress-agent-kit/tree/da2778f832f13301d2f9346166b56a1be1f6b485/gateway",
+        "line": 51
+      }
+    ],
+    "skills": [
+      "Repository identification",
+      "Git tree reconciliation",
+      "Dossier verification",
+      "Exact-line source review",
+      "Harris evidence tracing"
+    ],
+    "tools": [
+      "Git",
+      "GitHub",
+      "Python 3",
+      "nl",
+      "sed"
+    ],
+    "commands": [
+      {
+        "purpose": "Confirm the reviewed tree",
+        "command": "git rev-parse da2778f832f13301d2f9346166b56a1be1f6b485^{tree}"
+      },
+      {
+        "purpose": "Count tracked entries",
+        "command": "git ls-tree -r -z --name-only da2778f832f13301d2f9346166b56a1be1f6b485 | python3 -c \"import sys; print(sys.stdin.buffer.read().count(bytes([0])))\""
+      },
+      {
+        "purpose": "Read reject duplicate json keys",
+        "command": "git show da2778f832f13301d2f9346166b56a1be1f6b485:gateway/mcp_gateway.py | nl -ba | sed -n '49,53p'"
+      },
+      {
+        "purpose": "Check the dossier JSON",
+        "command": "python3 -m json.tool docs/dossier/atlas.json >/dev/null && python3 -m json.tool docs/dossier/coverage.json >/dev/null"
+      }
+    ],
+    "usage": "source review",
+    "deployment_verified": false
+  }
+}
